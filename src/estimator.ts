@@ -121,15 +121,28 @@ export function estimateConversation(
   };
 }
 
+function formatLocalDateKey(ts: number): string {
+  const d = new Date(ts);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function formatDuration(minutes: number): string {
+  if (!Number.isFinite(minutes)) {
+    return '—';
+  }
   if (minutes < 1) {
     return '不到 1 分钟';
   }
-  if (minutes < 60) {
-    return `约 ${Math.round(minutes)} 分钟`;
+  const roundedMinutes = Math.round(minutes);
+  if (roundedMinutes < 60) {
+    return `约 ${roundedMinutes} 分钟`;
   }
-  if (minutes < 480) {
-    return `约 ${(minutes / 60).toFixed(1)} 小时`;
+  const hours = Math.round((minutes / 60) * 10) / 10;
+  if (roundedMinutes < 480 && hours < 8) {
+    return `约 ${hours.toFixed(1)} 小时`;
   }
   return `约 ${(minutes / 480).toFixed(1)} 人日`;
 }
@@ -173,7 +186,10 @@ export function aggregateDashboard(
   for (const conv of Object.values(store.conversations)) {
     const filteredTurns = conv.turns.filter((t) => {
       const ts = Date.parse(t.startedAt || conv.updatedAt);
-      return !Number.isFinite(ts) || ts >= cutoffMs;
+      if (rangeDays > 0) {
+        return Number.isFinite(ts) && ts >= cutoffMs;
+      }
+      return true;
     });
     if (filteredTurns.length === 0) {
       continue;
@@ -189,7 +205,11 @@ export function aggregateDashboard(
       totalAiDurationSec += turn.aiDurationSec;
       totalTurns += 1;
 
-      const dateKey = (turn.startedAt || conv.updatedAt).slice(0, 10);
+      const ts = Date.parse(turn.startedAt || conv.updatedAt);
+      if (!Number.isFinite(ts)) {
+        continue;
+      }
+      const dateKey = formatLocalDateKey(ts);
       let point = dailyMap.get(dateKey);
       if (!point) {
         point = {

@@ -27,13 +27,45 @@ import type {
 export const APP_URI = 'ui://agent-effort/app.html';
 const APP_MIME = 'text/html;profile=mcp-app';
 
-function parseDataDirArg(argv: string[]): string {
+export function parseDataDirArg(argv: string[]): string {
   for (const arg of argv) {
     if (arg.startsWith('--data_dir=')) {
-      return arg.slice('--data_dir='.length).trim();
+      const value = arg.slice('--data_dir='.length).trim();
+      return value || defaultDataDir();
     }
   }
   return defaultDataDir();
+}
+
+const MAX_MODEL_TURNS = 50;
+const MAX_MODEL_CONVERSATIONS = 100;
+
+export const customMultipliersSchema = z.object({
+  coding: z.number().finite().min(0.1).max(5),
+  reading: z.number().finite().min(0.1).max(5),
+  debug: z.number().finite().min(0.1).max(5),
+  writing: z.number().finite().min(0.1).max(5),
+});
+
+export function trimConversationForModel(
+  conv: ConversationDetailPayload | null,
+): ConversationDetailPayload | null {
+  if (!conv) return null;
+  return {
+    ...conv,
+    turns: conv.turns.slice(0, MAX_MODEL_TURNS),
+    availableConversations: conv.availableConversations.slice(0, MAX_MODEL_CONVERSATIONS),
+  };
+}
+
+function trimDashboardForModel(dashboard: DashboardPayload): DashboardPayload {
+  if (dashboard.conversations.length <= MAX_MODEL_CONVERSATIONS) {
+    return dashboard;
+  }
+  return {
+    ...dashboard,
+    conversations: dashboard.conversations.slice(0, MAX_MODEL_CONVERSATIONS),
+  };
 }
 
 export function loadAppHtml(): string {
@@ -56,12 +88,19 @@ export interface EffortService {
   ensureBackfilled(): void;
   getDashboard(rangeDays?: 1 | 7 | 30 | 0): DashboardPayload;
   getConversation(conversationId?: string): ConversationDetailPayload | null;
-  saveSettings(patch: Partial<PluginSettings>, rangeDays?: 1 | 7 | 30 | 0): {
+  saveSettings(
+    patch: Partial<PluginSettings>,
+    rangeDays?: 1 | 7 | 30 | 0,
+    conversationId?: string,
+  ): {
     settings: PluginSettings;
     dashboard: DashboardPayload;
     conversation: ConversationDetailPayload | null;
   };
-  rescanAll(rangeDays?: 1 | 7 | 30 | 0): {
+  rescanAll(
+    rangeDays?: 1 | 7 | 30 | 0,
+    conversationId?: string,
+  ): {
     scan: { scanned: number; updated: number; totalConversations: number };
     dashboard: DashboardPayload;
     conversation: ConversationDetailPayload | null;
@@ -113,23 +152,33 @@ export function createEffortService(
 ): EffortService {
   const brainDir = options?.brainDir ?? defaultBrainDir();
 
-  const ensureBackfilled = () => {
+  const ensureBackfilledInternal = (): boolean => {
     const store = loadStore(dataDir);
     if (Object.keys(store.conversations).length === 0) {
       scanAllBrains(dataDir, brainDir);
+      return true;
     }
+    return false;
+  };
+
+  const ensureBackfilled = () => {
+    ensureBackfilledInternal();
   };
 
   const getDashboard = (rangeDays: 1 | 7 | 30 | 0 = 7): DashboardPayload => {
-    ensureBackfilled();
+    ensureBackfilledInternal();
     const store = loadStore(dataDir);
     const settings = loadSettings(dataDir);
     return aggregateDashboard(store, settings, rangeDays);
   };
 
   const getConversation = (conversationId?: string): ConversationDetailPayload | null => {
-    ensureBackfilled();
-    const store = loadStore(dataDir);
+    const didBackfill = ensureBackfilledInternal();
+    let store = loadStore(dataDir);
+    if (conversationId && !store.conversations[conversationId] && !didBackfill) {
+      scanAllBrains(dataDir, brainDir);
+      store = loadStore(dataDir);
+    }
     const settings = loadSettings(dataDir);
     const all = Object.values(store.conversations).sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt),
@@ -137,8 +186,10 @@ export function createEffortService(
     if (all.length === 0) {
       return null;
     }
-    const target =
-      (conversationId && store.conversations[conversationId]) || all[0];
+    if (conversationId && !store.conversations[conversationId]) {
+      return null;
+    }
+    const target = conversationId ? store.conversations[conversationId] : all[0];
     const est = estimateConversation(target, settings);
 
     return {
@@ -166,6 +217,7 @@ export function createEffortService(
   const saveSettingsAndRefresh = (
     patch: Partial<PluginSettings>,
     rangeDays: 1 | 7 | 30 | 0 = 7,
+    conversationId?: string,
   ) => {
     const prev = loadSettings(dataDir);
     const saved = saveSettings(dataDir, patch);
@@ -175,16 +227,16 @@ export function createEffortService(
     return {
       settings: saved,
       dashboard: getDashboard(rangeDays),
-      conversation: getConversation(),
+      conversation: getConversation(conversationId),
     };
   };
 
-  const rescanAll = (rangeDays: 1 | 7 | 30 | 0 = 7) => {
+  const rescanAll = (rangeDays: 1 | 7 | 30 | 0 = 7, conversationId?: string) => {
     const scan = scanAllBrains(dataDir, brainDir);
     return {
       scan,
       dashboard: getDashboard(rangeDays),
-      conversation: getConversation(),
+      conversation: getConversation(conversationId),
     };
   };
 
@@ -331,8 +383,8 @@ export function createMcpServer(dataDir: string): McpServer {
         content: [{ type: 'text', text: buildTextSummary(conversation, dashboard) }],
         structuredContent: {
           view,
-          dashboard,
-          conversation,
+          dashboard: trimDashboardForModel(dashboard),
+          conversation: trimConversationForModel(conversation),
         },
       };
     },
@@ -357,8 +409,8 @@ export function createMcpServer(dataDir: string): McpServer {
         content: [{ type: 'text', text: buildTextSummary(conversation, dashboard) }],
         structuredContent: {
           view: 'conversation',
-          dashboard,
-          conversation,
+          dashboard: trimDashboardForModel(dashboard),
+          conversation: trimConversationForModel(conversation),
         },
       };
     },
@@ -409,24 +461,18 @@ export function createMcpServer(dataDir: string): McpServer {
       description: 'App-only tool persisting preset/multiplier settings and returning refreshed estimates.',
       inputSchema: {
         activePreset: z.enum(['rookie', 'normal', 'senior', 'god', 'custom']).optional(),
-        customMultipliers: z
-          .object({
-            coding: z.number(),
-            reading: z.number(),
-            debug: z.number(),
-            writing: z.number(),
-          })
-          .optional(),
+        customMultipliers: customMultipliersSchema.optional(),
         showFunComparisons: z.boolean().optional(),
         includePromptPreview: z.boolean().optional(),
         includeSubagentEffort: z.boolean().optional(),
         rangeDays: rangeSchema(),
+        conversationId: z.string().optional(),
       },
       _meta: { ui: { visibility: ['app'] } },
     },
     async (args) => {
-      const { rangeDays, ...patch } = args ?? {};
-      const result = service.saveSettings(patch, rangeDays ?? 7);
+      const { rangeDays, conversationId, ...patch } = args ?? {};
+      const result = service.saveSettings(patch, rangeDays ?? 7, conversationId);
       return {
         content: [{ type: 'text', text: 'ok' }],
         structuredContent: result,
@@ -441,11 +487,12 @@ export function createMcpServer(dataDir: string): McpServer {
       description: 'App-only tool that scans the local brain folder and refreshes all conversation stats.',
       inputSchema: {
         rangeDays: rangeSchema(),
+        conversationId: z.string().optional(),
       },
       _meta: { ui: { visibility: ['app'] } },
     },
     async (args) => {
-      const result = service.rescanAll(args?.rangeDays ?? 7);
+      const result = service.rescanAll(args?.rangeDays ?? 7, args?.conversationId);
       return {
         content: [{ type: 'text', text: 'ok' }],
         structuredContent: result,

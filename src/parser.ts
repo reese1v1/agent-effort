@@ -55,6 +55,9 @@ const LOW_SIGNAL_NAMES = new Set([
 const HEAVY_CMD_RE =
   /\b(npm|pnpm|yarn|bun)\s+(test|run\s+(build|test|lint|typecheck)|install|ci)\b|\b(tsc|pytest|vitest|jest|cargo\s+(build|test|check)|go\s+(build|test)|mvn|gradle|dotnet\s+(build|test)|make|docker\s+build|esbuild|vite\s+build)\b/i;
 
+const LOW_SIGNAL_DIR_RE = /(?:^|\/)(?:node_modules|dist)\//;
+const TEST_DIR_RE = /(?:^|\/)(?:tests|__tests__)\//;
+
 export function safeParseArg(value: unknown): unknown {
   if (typeof value !== 'string') {
     return value;
@@ -74,6 +77,22 @@ export function safeParseArg(value: unknown): unknown {
   }
 }
 
+export function safeParseTextArg(value: unknown): unknown {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || trimmed[0] !== '"') {
+    return value;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return typeof parsed === 'string' ? parsed : value;
+  } catch {
+    return value;
+  }
+}
+
 export function classifyFileBucket(filePath: string): FileBucket {
   const normalized = filePath.replace(/\\/g, '/').toLowerCase();
   const base = path.posix.basename(normalized);
@@ -83,8 +102,7 @@ export function classifyFileBucket(filePath: string): FileBucket {
     base.endsWith('.min.js') ||
     base.endsWith('.min.css') ||
     base.endsWith('.map') ||
-    normalized.includes('/node_modules/') ||
-    normalized.includes('/dist/')
+    LOW_SIGNAL_DIR_RE.test(normalized)
   ) {
     return 'low_signal';
   }
@@ -92,8 +110,7 @@ export function classifyFileBucket(filePath: string): FileBucket {
   if (
     /\.(test|spec)\.[^./]+$/.test(base) ||
     /^test_[^/]+\.py$/.test(base) ||
-    normalized.includes('/tests/') ||
-    normalized.includes('/__tests__/')
+    TEST_DIR_RE.test(normalized)
   ) {
     return 'test';
   }
@@ -229,6 +246,28 @@ export function deriveConversationTitle(turns: TurnRawMetrics[], fallbackId = '�
   return `对话 ${fallbackId.slice(0, 8)}`;
 }
 
+function readFileSliceSync(filePath: string, startOffset: number, totalSize: number): Buffer {
+  const bytesToRead = totalSize - startOffset;
+  if (bytesToRead <= 0) {
+    return Buffer.alloc(0);
+  }
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(bytesToRead);
+    let offset = 0;
+    while (offset < bytesToRead) {
+      const bytesRead = fs.readSync(fd, buffer, offset, bytesToRead - offset, startOffset + offset);
+      if (bytesRead === 0) {
+        return buffer.subarray(0, offset);
+      }
+      offset += bytesRead;
+    }
+    return buffer;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function parseTranscriptIncremental(
   transcriptPath: string,
   options?: {
@@ -256,8 +295,7 @@ export function parseTranscriptIncremental(
   const committedTurns: TurnRawMetrics[] =
     canResume && previous.turns.length > 0 ? previous.turns.slice(0, -1) : [];
 
-  const fileBuf = fs.readFileSync(transcriptPath);
-  const sliceBuf = startOffset > 0 ? fileBuf.subarray(startOffset) : fileBuf;
+  const sliceBuf = readFileSliceSync(transcriptPath, startOffset, stat.size);
 
   let fullSizes: Map<number, number> | null = null;
   const getFullByteLength = (stepIndex: number | undefined, fallbackText: string): number => {
@@ -289,7 +327,6 @@ export function parseTranscriptIncremental(
 
   let cursor = 0;
   let lastValidEndOffset = startOffset;
-  let hasMalformedTail = false;
 
   while (cursor < sliceBuf.length) {
     const lineStartAbs = startOffset + cursor;
@@ -310,7 +347,6 @@ export function parseTranscriptIncremental(
       entry = JSON.parse(lineStr) as RawEntry;
     } catch {
       if (!hasNewline) {
-        hasMalformedTail = true;
         break;
       }
       lastValidEndOffset = startOffset + cursor;
@@ -356,21 +392,24 @@ export function parseTranscriptIncremental(
       const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
       pendingTools = [];
       for (const tc of calls) {
+        if (!tc || typeof tc !== 'object') {
+          continue;
+        }
         const name = typeof tc.name === 'string' ? tc.name : '';
         const args = tc.args ?? {};
         currentTurn.toolCallCount += 1;
 
         if (name === 'read_file' || name === 'view_file') {
-          const p = safeParseArg(args.Path ?? args.AbsolutePath);
+          const p = safeParseTextArg(args.Path ?? args.AbsolutePath);
           const filePath = typeof p === 'string' ? p : '';
           pendingTools.push({ name, filePath });
           continue;
         }
 
         if (name === 'write_file' || name === 'write_to_file') {
-          const p = safeParseArg(args.Path ?? args.TargetFile);
+          const p = safeParseTextArg(args.Path ?? args.TargetFile);
           const filePath = typeof p === 'string' ? p : 'unknown';
-          const content = safeParseArg(args.Content ?? args.CodeContent);
+          const content = safeParseTextArg(args.Content ?? args.CodeContent);
           const touch = getOrCreateFileTouch(currentTouchMap, filePath);
           touch.addedLines += countLines(content);
           touch.editedBlocks += 1;
@@ -380,7 +419,7 @@ export function parseTranscriptIncremental(
         }
 
         if (name === 'edit_file' || name === 'replace_file_content' || name === 'multi_replace_file_content') {
-          const p = safeParseArg(args.Path ?? args.TargetFile);
+          const p = safeParseTextArg(args.Path ?? args.TargetFile);
           const filePath = typeof p === 'string' ? p : 'unknown';
           const touch = getOrCreateFileTouch(currentTouchMap, filePath);
           const editsRaw = safeParseArg(args.Edits ?? args.ReplacementChunks);
@@ -388,14 +427,14 @@ export function parseTranscriptIncremental(
             for (const item of editsRaw) {
               if (item && typeof item === 'object') {
                 const rec = item as Record<string, unknown>;
-                touch.addedLines += countLines(safeParseArg(rec.Replacement ?? rec.ReplacementContent));
-                touch.removedLines += countLines(safeParseArg(rec.Target ?? rec.TargetContent));
+                touch.addedLines += countLines(safeParseTextArg(rec.Replacement ?? rec.ReplacementContent));
+                touch.removedLines += countLines(safeParseTextArg(rec.Target ?? rec.TargetContent));
                 touch.editedBlocks += 1;
               }
             }
           } else {
-            touch.addedLines += countLines(safeParseArg(args.Replacement ?? args.ReplacementContent));
-            touch.removedLines += countLines(safeParseArg(args.Target ?? args.TargetContent));
+            touch.addedLines += countLines(safeParseTextArg(args.Replacement ?? args.ReplacementContent));
+            touch.removedLines += countLines(safeParseTextArg(args.Target ?? args.TargetContent));
             touch.editedBlocks += 1;
           }
           editedSinceLastCmd = true;
@@ -404,7 +443,7 @@ export function parseTranscriptIncremental(
         }
 
         if (name === 'run_command') {
-          const cmd = String(safeParseArg(args.CommandLine) ?? '');
+          const cmd = String(safeParseTextArg(args.CommandLine) ?? '');
           if (isHeavyCommand(cmd)) {
             currentTurn.heavyCmds += 1;
           } else {
@@ -426,7 +465,7 @@ export function parseTranscriptIncremental(
 
         if (name === 'invoke_subagent' || name === 'run_workflow') {
           currentTurn.subagentCalls += 1;
-          const typeName = String(safeParseArg(args.TypeName) ?? '').toLowerCase();
+          const typeName = String(safeParseTextArg(args.TypeName) ?? '').toLowerCase();
           if (typeName === 'browser') {
             currentTurn.browserActions += 1;
           }
@@ -435,6 +474,14 @@ export function parseTranscriptIncremental(
         }
 
         pendingTools.push({ name });
+      }
+      continue;
+    }
+
+    if (entry.type === 'ERROR_MESSAGE') {
+      const matched = pendingTools.shift();
+      if (matched && matched.name === 'run_command') {
+        currentTurn.commandsFailed += 1;
       }
       continue;
     }
@@ -472,7 +519,7 @@ export function parseTranscriptIncremental(
 
   const updatedAt =
     turns.length > 0 ? turns[turns.length - 1].endedAt : new Date(stat.mtimeMs).toISOString();
-  const parsedByteOffset = currentTurn ? currentTurnStartOffset : hasMalformedTail ? lastValidEndOffset : lastValidEndOffset;
+  const parsedByteOffset = currentTurn ? currentTurnStartOffset : lastValidEndOffset;
 
   return {
     id: convId,

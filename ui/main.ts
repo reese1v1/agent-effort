@@ -10,7 +10,7 @@ import type {
   PluginSettings,
   PresetId,
 } from '../src/types.ts';
-import { fmtMin, renderDailyChart, renderShareBar } from './charts.ts';
+import { esc, fmtMin, renderDailyChart, renderShareBar } from './charts.ts';
 
 interface ToolPayload {
   view?: 'conversation' | 'global';
@@ -18,36 +18,48 @@ interface ToolPayload {
   conversation?: ConversationDetailPayload | null;
 }
 
+interface ToolInputHint {
+  conversationId?: string;
+  view?: 'conversation' | 'global';
+  rangeDays?: 1 | 7 | 30 | 0;
+}
+
 const state: {
   view: 'conversation' | 'global';
   rangeDays: 1 | 7 | 30 | 0;
   dashboard: DashboardPayload | null;
   conversation: ConversationDetailPayload | null;
+  missingConversationId: string | null;
   expandedTurns: Set<number>;
   showSettings: boolean;
   busy: boolean;
   toast: string;
+  bootError: string;
+  exportModalJson: string | null;
 } = {
   view: 'global',
   rangeDays: 7,
   dashboard: null,
   conversation: null,
+  missingConversationId: null,
   expandedTurns: new Set(),
   showSettings: false,
   busy: false,
   toast: '',
+  bootError: '',
+  exportModalJson: null,
 };
 
 const app = new App({ name: 'Agent Effort', version: '0.1.0' }, {});
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
-
-function esc(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+let pendingToolInput: ToolInputHint = {};
+let gotToolResult = false;
+let dashboardReqSeq = 0;
+let convReqSeq = 0;
+let settingsReqSeq = 0;
+let pendingMultipliers: DimensionMultipliers | null = null;
+let activeSliderDim: keyof DimensionMultipliers | null = null;
+let deferredRender = false;
 
 function fmtSec(sec: number): string {
   if (sec < 60) return `${Math.max(0, Math.round(sec))}s`;
@@ -60,30 +72,79 @@ function currentSettings(): PluginSettings | null {
   return state.dashboard?.settings ?? state.conversation?.settings ?? null;
 }
 
+function syncToastDom(): void {
+  const existing = document.querySelector('.toast');
+  if (!state.toast) {
+    existing?.remove();
+    return;
+  }
+  if (existing) {
+    existing.textContent = state.toast;
+  } else {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.setAttribute('role', 'status');
+    el.textContent = state.toast;
+    document.body.appendChild(el);
+  }
+}
+
 function notify(msg: string): void {
   state.toast = msg;
-  render();
+  syncToastDom();
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     state.toast = '';
-    render();
+    syncToastDom();
   }, 2400);
 }
 
-function applyToolPayload(payload: ToolPayload | undefined): void {
+function requestRender(): void {
+  if (activeSliderDim !== null) {
+    deferredRender = true;
+    return;
+  }
+  deferredRender = false;
+  render();
+}
+
+function applyToolPayload(
+  payload: ToolPayload | undefined,
+  opts?: {
+    applyDashboard?: boolean;
+    applyConversation?: boolean;
+    requestedConversationId?: string;
+  },
+): void {
   if (!payload) return;
+  const applyDash = opts?.applyDashboard ?? true;
+  const applyConv = opts?.applyConversation ?? true;
+
   if (payload.view) state.view = payload.view;
-  if (payload.dashboard) {
+  if (applyDash && payload.dashboard) {
     state.dashboard = payload.dashboard;
     state.rangeDays = payload.dashboard.rangeDays;
   }
-  if ('conversation' in payload) {
-    state.conversation = payload.conversation ?? null;
-    if (state.conversation && state.conversation.turns.length > 0 && state.expandedTurns.size === 0) {
-      state.expandedTurns.add(state.conversation.turns[0].metrics.turnIndex);
+  if (applyConv && 'conversation' in payload) {
+    const prevId = state.conversation?.id ?? null;
+    const nextConv = payload.conversation ?? null;
+    const nextId = nextConv?.id ?? null;
+    state.conversation = nextConv;
+    state.missingConversationId =
+      nextConv === null && opts?.requestedConversationId
+        ? opts.requestedConversationId
+        : null;
+
+    if (prevId !== nextId) {
+      state.expandedTurns.clear();
+      if (nextConv && nextConv.turns.length > 0) {
+        state.expandedTurns.add(nextConv.turns[0].metrics.turnIndex);
+      }
+    } else if (nextConv && nextConv.turns.length > 0 && state.expandedTurns.size === 0) {
+      state.expandedTurns.add(nextConv.turns[0].metrics.turnIndex);
     }
   }
-  render();
+  requestRender();
 }
 
 async function callAppTool<T>(name: string, args: Record<string, unknown>): Promise<T | null> {
@@ -98,66 +159,123 @@ async function callAppTool<T>(name: string, args: Record<string, unknown>): Prom
 
 async function refreshAll(): Promise<void> {
   state.busy = true;
-  render();
+  const btn = document.getElementById('btn-refresh') as HTMLButtonElement | null;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '…';
+  }
+  const dSeq = ++dashboardReqSeq;
+  const cSeq = ++convReqSeq;
+  const sSeq = ++settingsReqSeq;
+  const targetConvId = state.conversation?.id;
   const data = await callAppTool<{
     scan: { scanned: number; updated: number };
     dashboard: DashboardPayload;
     conversation: ConversationDetailPayload | null;
-  }>('app_rescan_all', { rangeDays: state.rangeDays });
+  }>('app_rescan_all', {
+    rangeDays: state.rangeDays,
+    conversationId: targetConvId,
+  });
   state.busy = false;
   if (data) {
-    applyToolPayload(data);
+    if (sSeq === settingsReqSeq) pendingMultipliers = null;
+    applyToolPayload(data, {
+      applyDashboard: dSeq === dashboardReqSeq,
+      applyConversation: cSeq === convReqSeq,
+      requestedConversationId: targetConvId,
+    });
     notify(`已同步 ${data.scan.scanned} 段对话（更新 ${data.scan.updated}）`);
   } else {
-    render();
+    requestRender();
   }
 }
 
 async function selectPreset(presetId: PresetId): Promise<void> {
   const s = currentSettings();
   if (!s) return;
+  pendingMultipliers = null;
   if (presetId === 'custom') {
     state.showSettings = true;
   }
+  const sSeq = ++settingsReqSeq;
+  const dSeq = ++dashboardReqSeq;
+  const cSeq = ++convReqSeq;
+  const targetConvId = state.conversation?.id;
   const data = await callAppTool<ToolPayload>('app_save_settings', {
     activePreset: presetId,
     rangeDays: state.rangeDays,
+    conversationId: targetConvId,
   });
   if (data) {
-    applyToolPayload(data);
+    applyToolPayload(data, {
+      applyDashboard: dSeq === dashboardReqSeq,
+      applyConversation: cSeq === convReqSeq,
+      requestedConversationId: targetConvId,
+    });
+  } else if (sSeq === settingsReqSeq) {
+    requestRender();
   }
 }
 
-async function saveSettingPatch(patch: Partial<PluginSettings>): Promise<void> {
+async function saveSettingPatch(
+  patch: Partial<PluginSettings>,
+  opts?: { clearPendingOnDone?: boolean },
+): Promise<void> {
+  const sSeq = ++settingsReqSeq;
+  const dSeq = ++dashboardReqSeq;
+  const cSeq = ++convReqSeq;
+  const targetConvId = state.conversation?.id;
   const data = await callAppTool<ToolPayload>('app_save_settings', {
     ...patch,
     rangeDays: state.rangeDays,
+    conversationId: targetConvId,
   });
   if (data) {
-    applyToolPayload(data);
+    if (sSeq === settingsReqSeq && activeSliderDim === null && opts?.clearPendingOnDone !== false) {
+      pendingMultipliers = null;
+    }
+    applyToolPayload(data, {
+      applyDashboard: dSeq === dashboardReqSeq,
+      applyConversation: cSeq === convReqSeq,
+      requestedConversationId: targetConvId,
+    });
+  } else if (sSeq === settingsReqSeq) {
+    // Revert unsaved local slider draft on failure.
+    pendingMultipliers = null;
+    requestRender();
   }
 }
 
 async function switchRange(rangeDays: 1 | 7 | 30 | 0): Promise<void> {
-  state.rangeDays = rangeDays;
+  const dSeq = ++dashboardReqSeq;
   const data = await callAppTool<{ dashboard: DashboardPayload }>('app_get_dashboard', {
     rangeDays,
   });
+  if (dSeq !== dashboardReqSeq) return;
   if (data?.dashboard) {
     state.dashboard = data.dashboard;
-    render();
+    state.rangeDays = data.dashboard.rangeDays;
+    requestRender();
+  } else {
+    // Restore <select> to current committed range on failure.
+    const sel = document.getElementById('range-select') as HTMLSelectElement | null;
+    if (sel) sel.value = String(state.rangeDays);
   }
 }
 
-async function openConversation(conversationId: string): Promise<void> {
-  state.view = 'conversation';
-  state.expandedTurns.clear();
+async function openConversation(conversationId?: string): Promise<void> {
+  const cSeq = ++convReqSeq;
+  const args: Record<string, unknown> = conversationId ? { conversationId } : {};
   const data = await callAppTool<{ conversation: ConversationDetailPayload | null }>(
     'app_get_conversation',
-    { conversationId },
+    args,
   );
+  if (cSeq !== convReqSeq) return;
   if (data) {
-    applyToolPayload({ view: 'conversation', conversation: data.conversation });
+    applyToolPayload(
+      { view: 'conversation', conversation: data.conversation },
+      { applyDashboard: false, requestedConversationId: conversationId },
+    );
   }
 }
 
@@ -169,14 +287,20 @@ async function exportStats(): Promise<void> {
     await navigator.clipboard.writeText(json);
     notify('已复制脱敏统计 JSON 到剪贴板');
   } catch {
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `agent-effort-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    notify('已导出 JSON 文件');
+    try {
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `agent-effort-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch {
+      // Download may be blocked by sandboxed iframe; modal fallback below guarantees access.
+    }
+    state.exportModalJson = json;
+    requestRender();
+    notify('已尝试下载，如未触发请在弹窗中手动复制');
   }
 }
 
@@ -191,7 +315,7 @@ function renderPresetBar(): string {
   const pills = presets
     .map(
       (p) =>
-        `<button class="preset-pill ${p.id === settings.activePreset ? 'active' : ''}" data-preset="${p.id}" type="button">${p.emoji} ${esc(p.label)}</button>`,
+        `<button class="preset-pill ${p.id === settings.activePreset ? 'active' : ''}" data-preset="${esc(p.id)}" type="button">${esc(p.emoji)} ${esc(p.label)}</button>`,
     )
     .join('');
 
@@ -208,7 +332,7 @@ function renderSettingsPanel(): string {
   if (!settings || (!state.showSettings && settings.activePreset !== 'custom')) {
     return '';
   }
-  const m = settings.customMultipliers;
+  const m = pendingMultipliers ?? settings.customMultipliers;
   const dims: Array<{ key: keyof DimensionMultipliers; label: string }> = [
     { key: 'coding', label: '编码修改' },
     { key: 'reading', label: '阅读调研' },
@@ -220,7 +344,7 @@ function renderSettingsPanel(): string {
     .map(
       (d) => `
       <label class="slider-row">
-        <header><span>${d.label}</span><strong>${m[d.key].toFixed(2)}×</strong></header>
+        <header><span>${esc(d.label)}</span><strong>${m[d.key].toFixed(2)}×</strong></header>
         <input type="range" min="0.1" max="5" step="0.05" value="${m[d.key]}" data-dim="${d.key}" />
       </label>
     `,
@@ -311,7 +435,20 @@ function renderGlobalView(): string {
 
 function renderConversationView(): string {
   const c = state.conversation;
-  if (!c) return '<div class="empty-state">还没有发现任何对话记录，点击右上角 ↻ 试试。</div>';
+  if (!c) {
+    if (state.missingConversationId) {
+      return `
+        <div class="empty-state">
+          <div>未找到对话 <code>${esc(state.missingConversationId)}</code>（可能已被移除或尚未生成日志）。</div>
+          <div style="margin-top:10px;display:flex;justify-content:center;gap:8px">
+            <button class="icon-btn" type="button" id="btn-open-latest">查看最新对话</button>
+            <button class="icon-btn" type="button" id="btn-go-global">返回全局总览</button>
+          </div>
+        </div>
+      `;
+    }
+    return '<div class="empty-state">还没有发现任何对话记录，点击右上角 ↻ 试试。</div>';
+  }
 
   const options = c.availableConversations
     .map(
@@ -377,15 +514,58 @@ function renderConversationView(): string {
     </section>
 
     <section class="panel">
-      <div class="section-title"><span>逐轮明细（最新在顶）</span><span>${c.turnCount} 轮</span></div>
+      <div class="section-title">
+        <span>逐轮明细（最新在顶）</span>
+        <span>${c.turns.length < c.turnCount ? `已加载最近 ${c.turns.length} / ${c.turnCount} 轮` : `${c.turnCount} 轮`}</span>
+      </div>
       <div class="list">${turnCards || '<div class="empty-state">暂无轮次</div>'}</div>
+      ${
+        c.turns.length < c.turnCount
+          ? `<div style="margin-top:8px;text-align:center"><button class="icon-btn" type="button" id="btn-load-full-conv" data-conv-id="${esc(c.id)}">加载全部 ${c.turnCount} 轮明细</button></div>`
+          : ''
+      }
     </section>
+  `;
+}
+
+function renderExportModal(): string {
+  if (state.exportModalJson === null) return '';
+  return `
+    <div class="modal-backdrop" id="export-modal-backdrop" role="dialog" aria-modal="true" aria-label="导出统计 JSON">
+      <div class="modal-card">
+        <div class="section-title" style="margin:0">
+          <span>导出统计 JSON</span>
+          <button class="icon-btn" type="button" id="btn-close-export">关闭</button>
+        </div>
+        <div style="font-size:12px;color:var(--ae-text-sub)">如未自动下载，请选中下方文本手动复制：</div>
+        <textarea class="export-textarea" id="export-textarea" readonly>${esc(state.exportModalJson)}</textarea>
+        <div class="modal-actions">
+          <button class="icon-btn" type="button" id="btn-copy-export">复制全文</button>
+          <button class="icon-btn" type="button" id="btn-close-export-footer">完成</button>
+        </div>
+      </div>
+    </div>
   `;
 }
 
 function render(): void {
   const root = document.getElementById('app');
   if (!root) return;
+
+  if (state.bootError) {
+    root.innerHTML = `
+      <div class="error-box">
+        <div>初始化失败：${esc(state.bootError)}</div>
+        <button class="icon-btn" type="button" id="btn-retry-boot">重试连接</button>
+      </div>
+    `;
+    document.getElementById('btn-retry-boot')?.addEventListener('click', () => {
+      state.bootError = '';
+      render();
+      void boot();
+    });
+    return;
+  }
 
   root.innerHTML = `
     <header class="topbar">
@@ -408,7 +588,7 @@ function render(): void {
     ${renderSettingsPanel()}
     ${state.view === 'conversation' ? renderConversationView() : renderGlobalView()}
     <div class="disclaimer">提示：工时基于可观测工程行为估算，仅供直观感受 Agent 产出，不计入原始 Input/Cache Token。</div>
-    ${state.toast ? `<div class="toast">${esc(state.toast)}</div>` : ''}
+    ${renderExportModal()}
   `;
 
   bindEvents();
@@ -418,13 +598,10 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((btn) => {
     btn.onclick = () => {
       const v = btn.dataset.view as 'conversation' | 'global';
-      state.view = v;
       if (v === 'conversation' && !state.conversation) {
-        void callAppTool<{ conversation: ConversationDetailPayload | null }>(
-          'app_get_conversation',
-          {},
-        ).then((data) => data && applyToolPayload({ view: 'conversation', conversation: data.conversation }));
+        void openConversation();
       } else {
+        state.view = v;
         render();
       }
     };
@@ -436,6 +613,18 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLButtonElement>('[data-open-conv]').forEach((btn) => {
     btn.onclick = () => void openConversation(btn.dataset.openConv!);
+  });
+
+  document.getElementById('btn-open-latest')?.addEventListener('click', () => {
+    void openConversation();
+  });
+  document.getElementById('btn-go-global')?.addEventListener('click', () => {
+    state.view = 'global';
+    render();
+  });
+  document.getElementById('btn-load-full-conv')?.addEventListener('click', (e) => {
+    const id = (e.currentTarget as HTMLButtonElement).dataset.convId;
+    if (id) void openConversation(id);
   });
 
   document.querySelectorAll<HTMLButtonElement>('[data-turn]').forEach((btn) => {
@@ -454,6 +643,33 @@ function bindEvents(): void {
   });
   document.getElementById('btn-export')?.addEventListener('click', () => void exportStats());
 
+  const closeModal = () => {
+    state.exportModalJson = null;
+    requestRender();
+  };
+  document.getElementById('btn-close-export')?.addEventListener('click', closeModal);
+  document.getElementById('btn-close-export-footer')?.addEventListener('click', closeModal);
+  document.getElementById('export-modal-backdrop')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeModal();
+  });
+  document.getElementById('btn-copy-export')?.addEventListener('click', async () => {
+    const ta = document.getElementById('export-textarea') as HTMLTextAreaElement | null;
+    if (!ta) return;
+    ta.focus();
+    ta.select();
+    try {
+      await navigator.clipboard.writeText(ta.value);
+      notify('已复制 JSON 到剪贴板');
+    } catch {
+      notify('请按 Ctrl/Cmd + C 手动复制');
+    }
+  });
+  const ta = document.getElementById('export-textarea') as HTMLTextAreaElement | null;
+  if (ta) {
+    ta.focus();
+    ta.select();
+  }
+
   document.getElementById('range-select')?.addEventListener('change', (e) => {
     const val = Number((e.target as HTMLSelectElement).value) as 1 | 7 | 30 | 0;
     void switchRange(val);
@@ -465,6 +681,7 @@ function bindEvents(): void {
   });
 
   document.getElementById('btn-reset-mult')?.addEventListener('click', () => {
+    pendingMultipliers = null;
     void saveSettingPatch({
       activePreset: 'custom',
       customMultipliers: { coding: 1, reading: 1, debug: 1, writing: 1 },
@@ -482,25 +699,72 @@ function bindEvents(): void {
   });
 
   document.querySelectorAll<HTMLInputElement>('[data-dim]').forEach((input) => {
+    const key = input.dataset.dim as keyof DimensionMultipliers;
+    const finishDrag = () => {
+      if (activeSliderDim === key) {
+        activeSliderDim = null;
+        if (deferredRender) requestRender();
+      }
+    };
+    input.addEventListener('pointerdown', () => {
+      activeSliderDim = key;
+    });
+    input.addEventListener('pointerup', finishDrag);
+    input.addEventListener('pointercancel', finishDrag);
+    input.addEventListener('blur', finishDrag);
     input.addEventListener('input', () => {
+      const s = currentSettings();
+      const val = Number(input.value);
+      activeSliderDim = key;
+      if (s) {
+        pendingMultipliers = { ...(pendingMultipliers ?? s.customMultipliers), [key]: val };
+      }
       const headerVal = input.parentElement?.querySelector('strong');
-      if (headerVal) headerVal.textContent = `${Number(input.value).toFixed(2)}×`;
+      if (headerVal) headerVal.textContent = `${val.toFixed(2)}×`;
     });
     input.addEventListener('change', () => {
       const s = currentSettings();
       if (!s) return;
-      const key = input.dataset.dim as keyof DimensionMultipliers;
+      const val = Number(input.value);
+      const nextDraft: DimensionMultipliers = {
+        ...(pendingMultipliers ?? s.customMultipliers),
+        [key]: val,
+      };
+      pendingMultipliers = nextDraft;
+      activeSliderDim = null;
       void saveSettingPatch({
         activePreset: 'custom',
-        customMultipliers: { ...s.customMultipliers, [key]: Number(input.value) },
+        customMultipliers: { ...nextDraft },
       });
     });
   });
 }
 
 // Register handlers BEFORE connect() so no notification is missed.
+app.ontoolinput = (params) => {
+  const args = (params?.arguments ?? {}) as ToolInputHint;
+  pendingToolInput = {
+    conversationId: typeof args.conversationId === 'string' ? args.conversationId : pendingToolInput.conversationId,
+    view: args.view === 'conversation' || args.view === 'global' ? args.view : pendingToolInput.view,
+    rangeDays:
+      args.rangeDays === 1 || args.rangeDays === 7 || args.rangeDays === 30 || args.rangeDays === 0
+        ? args.rangeDays
+        : pendingToolInput.rangeDays,
+  };
+};
+
 app.ontoolresult = (result) => {
-  applyToolPayload(result.structuredContent as ToolPayload | undefined);
+  const payload = result.structuredContent as ToolPayload | undefined;
+  if (!payload) return;
+  if (payload.dashboard || 'conversation' in payload) {
+    gotToolResult = true;
+    dashboardReqSeq += 1;
+    convReqSeq += 1;
+    settingsReqSeq += 1;
+  }
+  applyToolPayload(payload, {
+    requestedConversationId: pendingToolInput.conversationId,
+  });
 };
 
 app.onhostcontextchanged = (ctx) => {
@@ -509,21 +773,42 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 async function boot(): Promise<void> {
-  await app.connect();
-  const ctx = app.getHostContext();
-  if (ctx?.theme) applyDocumentTheme(ctx.theme);
-  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  try {
+    await app.connect();
+    const ctx = app.getHostContext();
+    if (ctx?.theme) applyDocumentTheme(ctx.theme);
+    if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 
-  // If opened without initial payload, pull fresh global dashboard + latest conversation.
-  if (!state.dashboard) {
-    const [d, c] = await Promise.all([
-      callAppTool<{ dashboard: DashboardPayload }>('app_get_dashboard', { rangeDays: state.rangeDays }),
-      callAppTool<{ conversation: ConversationDetailPayload | null }>('app_get_conversation', {}),
-    ]);
-    applyToolPayload({
-      dashboard: d?.dashboard,
-      conversation: c?.conversation ?? null,
-    });
+    // If opened without initial payload (or structuredContent was dropped due to size), pull via app tools.
+    if (!gotToolResult && !state.dashboard) {
+      const rangeDays = pendingToolInput.rangeDays ?? state.rangeDays;
+      const requestedConvId = pendingToolInput.conversationId;
+      const dSeq = dashboardReqSeq;
+      const cSeq = convReqSeq;
+      const [d, c] = await Promise.all([
+        callAppTool<{ dashboard: DashboardPayload }>('app_get_dashboard', { rangeDays }),
+        callAppTool<{ conversation: ConversationDetailPayload | null }>(
+          'app_get_conversation',
+          requestedConvId ? { conversationId: requestedConvId } : {},
+        ),
+      ]);
+      if (gotToolResult) return;
+      applyToolPayload(
+        {
+          view: pendingToolInput.view ?? (requestedConvId ? 'conversation' : undefined),
+          dashboard: d?.dashboard,
+          conversation: c?.conversation ?? null,
+        },
+        {
+          applyDashboard: dSeq === dashboardReqSeq,
+          applyConversation: cSeq === convReqSeq,
+          requestedConversationId: requestedConvId,
+        },
+      );
+    }
+  } catch (err) {
+    state.bootError = err instanceof Error ? err.message : String(err);
+    render();
   }
 }
 

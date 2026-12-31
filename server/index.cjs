@@ -7318,7 +7318,10 @@ __export(server_exports, {
   APP_URI: () => APP_URI,
   createEffortService: () => createEffortService,
   createMcpServer: () => createMcpServer,
-  loadAppHtml: () => loadAppHtml
+  customMultipliersSchema: () => customMultipliersSchema,
+  loadAppHtml: () => loadAppHtml,
+  parseDataDirArg: () => parseDataDirArg,
+  trimConversationForModel: () => trimConversationForModel
 });
 module.exports = __toCommonJS(server_exports);
 var import_node_fs3 = __toESM(require("node:fs"), 1);
@@ -21840,15 +21843,27 @@ function estimateConversation(conv, settings) {
     turnCount: conv.turns.length
   };
 }
+function formatLocalDateKey(ts) {
+  const d = new Date(ts);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
 function formatDuration(minutes) {
+  if (!Number.isFinite(minutes)) {
+    return "\u2014";
+  }
   if (minutes < 1) {
     return "\u4E0D\u5230 1 \u5206\u949F";
   }
-  if (minutes < 60) {
-    return `\u7EA6 ${Math.round(minutes)} \u5206\u949F`;
+  const roundedMinutes = Math.round(minutes);
+  if (roundedMinutes < 60) {
+    return `\u7EA6 ${roundedMinutes} \u5206\u949F`;
   }
-  if (minutes < 480) {
-    return `\u7EA6 ${(minutes / 60).toFixed(1)} \u5C0F\u65F6`;
+  const hours = Math.round(minutes / 60 * 10) / 10;
+  if (roundedMinutes < 480 && hours < 8) {
+    return `\u7EA6 ${hours.toFixed(1)} \u5C0F\u65F6`;
   }
   return `\u7EA6 ${(minutes / 480).toFixed(1)} \u4EBA\u65E5`;
 }
@@ -21882,7 +21897,10 @@ function aggregateDashboard(store, settings, rangeDays, now = /* @__PURE__ */ ne
   for (const conv of Object.values(store.conversations)) {
     const filteredTurns = conv.turns.filter((t) => {
       const ts = Date.parse(t.startedAt || conv.updatedAt);
-      return !Number.isFinite(ts) || ts >= cutoffMs;
+      if (rangeDays > 0) {
+        return Number.isFinite(ts) && ts >= cutoffMs;
+      }
+      return true;
     });
     if (filteredTurns.length === 0) {
       continue;
@@ -21896,7 +21914,11 @@ function aggregateDashboard(store, settings, rangeDays, now = /* @__PURE__ */ ne
       convAiSec += turn.aiDurationSec;
       totalAiDurationSec += turn.aiDurationSec;
       totalTurns += 1;
-      const dateKey = (turn.startedAt || conv.updatedAt).slice(0, 10);
+      const ts = Date.parse(turn.startedAt || conv.updatedAt);
+      if (!Number.isFinite(ts)) {
+        continue;
+      }
+      const dateKey = formatLocalDateKey(ts);
       let point = dailyMap.get(dateKey);
       if (!point) {
         point = {
@@ -22018,6 +22040,8 @@ var LOW_SIGNAL_NAMES = /* @__PURE__ */ new Set([
   "composer.lock"
 ]);
 var HEAVY_CMD_RE = /\b(npm|pnpm|yarn|bun)\s+(test|run\s+(build|test|lint|typecheck)|install|ci)\b|\b(tsc|pytest|vitest|jest|cargo\s+(build|test|check)|go\s+(build|test)|mvn|gradle|dotnet\s+(build|test)|make|docker\s+build|esbuild|vite\s+build)\b/i;
+var LOW_SIGNAL_DIR_RE = /(?:^|\/)(?:node_modules|dist)\//;
+var TEST_DIR_RE = /(?:^|\/)(?:tests|__tests__)\//;
 function safeParseArg(value) {
   if (typeof value !== "string") {
     return value;
@@ -22036,13 +22060,28 @@ function safeParseArg(value) {
     return value;
   }
 }
+function safeParseTextArg(value) {
+  if (typeof value !== "string") {
+    return value;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || trimmed[0] !== '"') {
+    return value;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    return typeof parsed === "string" ? parsed : value;
+  } catch {
+    return value;
+  }
+}
 function classifyFileBucket(filePath) {
   const normalized = filePath.replace(/\\/g, "/").toLowerCase();
   const base = import_node_path.default.posix.basename(normalized);
-  if (LOW_SIGNAL_NAMES.has(base) || base.endsWith(".min.js") || base.endsWith(".min.css") || base.endsWith(".map") || normalized.includes("/node_modules/") || normalized.includes("/dist/")) {
+  if (LOW_SIGNAL_NAMES.has(base) || base.endsWith(".min.js") || base.endsWith(".min.css") || base.endsWith(".map") || LOW_SIGNAL_DIR_RE.test(normalized)) {
     return "low_signal";
   }
-  if (/\.(test|spec)\.[^./]+$/.test(base) || /^test_[^/]+\.py$/.test(base) || normalized.includes("/tests/") || normalized.includes("/__tests__/")) {
+  if (/\.(test|spec)\.[^./]+$/.test(base) || /^test_[^/]+\.py$/.test(base) || TEST_DIR_RE.test(normalized)) {
     return "test";
   }
   const ext = import_node_path.default.posix.extname(base);
@@ -22163,6 +22202,27 @@ function deriveConversationTitle(turns, fallbackId = "\u5BF9\u8BDD") {
   }
   return `\u5BF9\u8BDD ${fallbackId.slice(0, 8)}`;
 }
+function readFileSliceSync(filePath, startOffset, totalSize) {
+  const bytesToRead = totalSize - startOffset;
+  if (bytesToRead <= 0) {
+    return Buffer.alloc(0);
+  }
+  const fd = import_node_fs.default.openSync(filePath, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(bytesToRead);
+    let offset = 0;
+    while (offset < bytesToRead) {
+      const bytesRead = import_node_fs.default.readSync(fd, buffer, offset, bytesToRead - offset, startOffset + offset);
+      if (bytesRead === 0) {
+        return buffer.subarray(0, offset);
+      }
+      offset += bytesRead;
+    }
+    return buffer;
+  } finally {
+    import_node_fs.default.closeSync(fd);
+  }
+}
 function parseTranscriptIncremental(transcriptPath, options) {
   const stat = import_node_fs.default.statSync(transcriptPath);
   const convId = options?.conversationId ?? options?.previous?.id ?? import_node_path.default.basename(import_node_path.default.dirname(import_node_path.default.dirname(import_node_path.default.dirname(transcriptPath))));
@@ -22171,8 +22231,7 @@ function parseTranscriptIncremental(transcriptPath, options) {
   const canResume = previous && previous.transcriptPath === transcriptPath && stat.size >= previous.fileSize && previous.parsedByteOffset >= 0 && previous.parsedByteOffset <= stat.size;
   const startOffset = canResume ? previous.parsedByteOffset : 0;
   const committedTurns = canResume && previous.turns.length > 0 ? previous.turns.slice(0, -1) : [];
-  const fileBuf = import_node_fs.default.readFileSync(transcriptPath);
-  const sliceBuf = startOffset > 0 ? fileBuf.subarray(startOffset) : fileBuf;
+  const sliceBuf = readFileSliceSync(transcriptPath, startOffset, stat.size);
   let fullSizes = null;
   const getFullByteLength = (stepIndex, fallbackText) => {
     if (typeof stepIndex !== "number") {
@@ -22200,7 +22259,6 @@ function parseTranscriptIncremental(transcriptPath, options) {
   };
   let cursor = 0;
   let lastValidEndOffset = startOffset;
-  let hasMalformedTail = false;
   while (cursor < sliceBuf.length) {
     const lineStartAbs = startOffset + cursor;
     const nlIdx = sliceBuf.indexOf(10, cursor);
@@ -22218,7 +22276,6 @@ function parseTranscriptIncremental(transcriptPath, options) {
       entry = JSON.parse(lineStr);
     } catch {
       if (!hasNewline) {
-        hasMalformedTail = true;
         break;
       }
       lastValidEndOffset = startOffset + cursor;
@@ -22258,19 +22315,22 @@ function parseTranscriptIncremental(transcriptPath, options) {
       const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
       pendingTools = [];
       for (const tc of calls) {
+        if (!tc || typeof tc !== "object") {
+          continue;
+        }
         const name = typeof tc.name === "string" ? tc.name : "";
         const args = tc.args ?? {};
         currentTurn.toolCallCount += 1;
         if (name === "read_file" || name === "view_file") {
-          const p = safeParseArg(args.Path ?? args.AbsolutePath);
+          const p = safeParseTextArg(args.Path ?? args.AbsolutePath);
           const filePath = typeof p === "string" ? p : "";
           pendingTools.push({ name, filePath });
           continue;
         }
         if (name === "write_file" || name === "write_to_file") {
-          const p = safeParseArg(args.Path ?? args.TargetFile);
+          const p = safeParseTextArg(args.Path ?? args.TargetFile);
           const filePath = typeof p === "string" ? p : "unknown";
-          const content = safeParseArg(args.Content ?? args.CodeContent);
+          const content = safeParseTextArg(args.Content ?? args.CodeContent);
           const touch = getOrCreateFileTouch(currentTouchMap, filePath);
           touch.addedLines += countLines(content);
           touch.editedBlocks += 1;
@@ -22279,7 +22339,7 @@ function parseTranscriptIncremental(transcriptPath, options) {
           continue;
         }
         if (name === "edit_file" || name === "replace_file_content" || name === "multi_replace_file_content") {
-          const p = safeParseArg(args.Path ?? args.TargetFile);
+          const p = safeParseTextArg(args.Path ?? args.TargetFile);
           const filePath = typeof p === "string" ? p : "unknown";
           const touch = getOrCreateFileTouch(currentTouchMap, filePath);
           const editsRaw = safeParseArg(args.Edits ?? args.ReplacementChunks);
@@ -22287,14 +22347,14 @@ function parseTranscriptIncremental(transcriptPath, options) {
             for (const item of editsRaw) {
               if (item && typeof item === "object") {
                 const rec = item;
-                touch.addedLines += countLines(safeParseArg(rec.Replacement ?? rec.ReplacementContent));
-                touch.removedLines += countLines(safeParseArg(rec.Target ?? rec.TargetContent));
+                touch.addedLines += countLines(safeParseTextArg(rec.Replacement ?? rec.ReplacementContent));
+                touch.removedLines += countLines(safeParseTextArg(rec.Target ?? rec.TargetContent));
                 touch.editedBlocks += 1;
               }
             }
           } else {
-            touch.addedLines += countLines(safeParseArg(args.Replacement ?? args.ReplacementContent));
-            touch.removedLines += countLines(safeParseArg(args.Target ?? args.TargetContent));
+            touch.addedLines += countLines(safeParseTextArg(args.Replacement ?? args.ReplacementContent));
+            touch.removedLines += countLines(safeParseTextArg(args.Target ?? args.TargetContent));
             touch.editedBlocks += 1;
           }
           editedSinceLastCmd = true;
@@ -22302,7 +22362,7 @@ function parseTranscriptIncremental(transcriptPath, options) {
           continue;
         }
         if (name === "run_command") {
-          const cmd = String(safeParseArg(args.CommandLine) ?? "");
+          const cmd = String(safeParseTextArg(args.CommandLine) ?? "");
           if (isHeavyCommand(cmd)) {
             currentTurn.heavyCmds += 1;
           } else {
@@ -22322,7 +22382,7 @@ function parseTranscriptIncremental(transcriptPath, options) {
         }
         if (name === "invoke_subagent" || name === "run_workflow") {
           currentTurn.subagentCalls += 1;
-          const typeName = String(safeParseArg(args.TypeName) ?? "").toLowerCase();
+          const typeName = String(safeParseTextArg(args.TypeName) ?? "").toLowerCase();
           if (typeName === "browser") {
             currentTurn.browserActions += 1;
           }
@@ -22330,6 +22390,13 @@ function parseTranscriptIncremental(transcriptPath, options) {
           continue;
         }
         pendingTools.push({ name });
+      }
+      continue;
+    }
+    if (entry.type === "ERROR_MESSAGE") {
+      const matched = pendingTools.shift();
+      if (matched && matched.name === "run_command") {
+        currentTurn.commandsFailed += 1;
       }
       continue;
     }
@@ -22356,7 +22423,7 @@ function parseTranscriptIncremental(transcriptPath, options) {
   }
   commitCurrentTurn();
   const updatedAt = turns.length > 0 ? turns[turns.length - 1].endedAt : new Date(stat.mtimeMs).toISOString();
-  const parsedByteOffset = currentTurn ? currentTurnStartOffset : hasMalformedTail ? lastValidEndOffset : lastValidEndOffset;
+  const parsedByteOffset = currentTurn ? currentTurnStartOffset : lastValidEndOffset;
   return {
     id: convId,
     title: deriveConversationTitle(turns, convId),
@@ -22387,21 +22454,25 @@ function atomicWriteFileSync(targetPath, content, options) {
   import_node_fs2.default.mkdirSync(import_node_path2.default.dirname(targetPath), { recursive: true });
   const renameFn = options?.renameFn ?? import_node_fs2.default.renameSync;
   const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  import_node_fs2.default.writeFileSync(tmpPath, content, "utf8");
   let lastErr;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      renameFn(tmpPath, targetPath);
-      return;
-    } catch (err) {
-      lastErr = err;
-      const code = err?.code;
-      if ((code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 2) {
-        sleepSync(20 * (attempt + 1));
-        continue;
+  try {
+    import_node_fs2.default.writeFileSync(tmpPath, content, "utf8");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        renameFn(tmpPath, targetPath);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const code = err?.code;
+        if ((code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 2) {
+          sleepSync(20 * (attempt + 1));
+          continue;
+        }
+        break;
       }
-      break;
     }
+  } catch (err) {
+    lastErr = err;
   }
   try {
     import_node_fs2.default.unlinkSync(tmpPath);
@@ -22423,10 +22494,19 @@ function loadSettings(dataDir) {
 }
 function saveSettings(dataDir, settings) {
   const current = loadSettings(dataDir);
+  let mergedMultipliers = current.customMultipliers;
+  if (settings.customMultipliers) {
+    mergedMultipliers = { ...current.customMultipliers };
+    for (const [key, value] of Object.entries(settings.customMultipliers)) {
+      if (value !== void 0) {
+        mergedMultipliers[key] = value;
+      }
+    }
+  }
   const merged = normalizeSettings({
     ...current,
     ...settings,
-    customMultipliers: settings.customMultipliers ? { ...current.customMultipliers, ...settings.customMultipliers } : current.customMultipliers
+    customMultipliers: mergedMultipliers
   });
   atomicWriteFileSync(import_node_path2.default.join(dataDir, SETTINGS_FILE), JSON.stringify(merged, null, 2));
   return merged;
@@ -22438,7 +22518,7 @@ function loadStore(dataDir) {
   }
   try {
     const parsed = JSON.parse(import_node_fs2.default.readFileSync(filePath, "utf8"));
-    if (parsed && parsed.version === 1 && parsed.conversations && typeof parsed.conversations === "object") {
+    if (parsed && parsed.version === 1 && parsed.conversations && typeof parsed.conversations === "object" && !Array.isArray(parsed.conversations)) {
       return { version: 1, conversations: parsed.conversations };
     }
     return { version: 1, conversations: {} };
@@ -22495,10 +22575,36 @@ var APP_MIME = "text/html;profile=mcp-app";
 function parseDataDirArg(argv) {
   for (const arg of argv) {
     if (arg.startsWith("--data_dir=")) {
-      return arg.slice("--data_dir=".length).trim();
+      const value = arg.slice("--data_dir=".length).trim();
+      return value || defaultDataDir();
     }
   }
   return defaultDataDir();
+}
+var MAX_MODEL_TURNS = 50;
+var MAX_MODEL_CONVERSATIONS = 100;
+var customMultipliersSchema = external_exports.object({
+  coding: external_exports.number().finite().min(0.1).max(5),
+  reading: external_exports.number().finite().min(0.1).max(5),
+  debug: external_exports.number().finite().min(0.1).max(5),
+  writing: external_exports.number().finite().min(0.1).max(5)
+});
+function trimConversationForModel(conv) {
+  if (!conv) return null;
+  return {
+    ...conv,
+    turns: conv.turns.slice(0, MAX_MODEL_TURNS),
+    availableConversations: conv.availableConversations.slice(0, MAX_MODEL_CONVERSATIONS)
+  };
+}
+function trimDashboardForModel(dashboard) {
+  if (dashboard.conversations.length <= MAX_MODEL_CONVERSATIONS) {
+    return dashboard;
+  }
+  return {
+    ...dashboard,
+    conversations: dashboard.conversations.slice(0, MAX_MODEL_CONVERSATIONS)
+  };
 }
 function loadAppHtml() {
   const overridePath = process.env.AGENT_EFFORT_APP_HTML;
@@ -22517,21 +22623,30 @@ function loadAppHtml() {
 }
 function createEffortService(dataDir, options) {
   const brainDir = options?.brainDir ?? defaultBrainDir();
-  const ensureBackfilled = () => {
+  const ensureBackfilledInternal = () => {
     const store = loadStore(dataDir);
     if (Object.keys(store.conversations).length === 0) {
       scanAllBrains(dataDir, brainDir);
+      return true;
     }
+    return false;
+  };
+  const ensureBackfilled = () => {
+    ensureBackfilledInternal();
   };
   const getDashboard = (rangeDays = 7) => {
-    ensureBackfilled();
+    ensureBackfilledInternal();
     const store = loadStore(dataDir);
     const settings = loadSettings(dataDir);
     return aggregateDashboard(store, settings, rangeDays);
   };
   const getConversation = (conversationId) => {
-    ensureBackfilled();
-    const store = loadStore(dataDir);
+    const didBackfill = ensureBackfilledInternal();
+    let store = loadStore(dataDir);
+    if (conversationId && !store.conversations[conversationId] && !didBackfill) {
+      scanAllBrains(dataDir, brainDir);
+      store = loadStore(dataDir);
+    }
     const settings = loadSettings(dataDir);
     const all = Object.values(store.conversations).sort(
       (a, b) => b.updatedAt.localeCompare(a.updatedAt)
@@ -22539,7 +22654,10 @@ function createEffortService(dataDir, options) {
     if (all.length === 0) {
       return null;
     }
-    const target = conversationId && store.conversations[conversationId] || all[0];
+    if (conversationId && !store.conversations[conversationId]) {
+      return null;
+    }
+    const target = conversationId ? store.conversations[conversationId] : all[0];
     const est = estimateConversation(target, settings);
     return {
       id: target.id,
@@ -22560,7 +22678,7 @@ function createEffortService(dataDir, options) {
       }))
     };
   };
-  const saveSettingsAndRefresh = (patch, rangeDays = 7) => {
+  const saveSettingsAndRefresh = (patch, rangeDays = 7, conversationId) => {
     const prev = loadSettings(dataDir);
     const saved = saveSettings(dataDir, patch);
     if (prev.includePromptPreview !== saved.includePromptPreview) {
@@ -22569,15 +22687,15 @@ function createEffortService(dataDir, options) {
     return {
       settings: saved,
       dashboard: getDashboard(rangeDays),
-      conversation: getConversation()
+      conversation: getConversation(conversationId)
     };
   };
-  const rescanAll = (rangeDays = 7) => {
+  const rescanAll = (rangeDays = 7, conversationId) => {
     const scan = scanAllBrains(dataDir, brainDir);
     return {
       scan,
       dashboard: getDashboard(rangeDays),
-      conversation: getConversation()
+      conversation: getConversation(conversationId)
     };
   };
   const exportJson = () => {
@@ -22707,8 +22825,8 @@ function createMcpServer(dataDir) {
         content: [{ type: "text", text: buildTextSummary(conversation, dashboard) }],
         structuredContent: {
           view,
-          dashboard,
-          conversation
+          dashboard: trimDashboardForModel(dashboard),
+          conversation: trimConversationForModel(conversation)
         }
       };
     }
@@ -22732,8 +22850,8 @@ function createMcpServer(dataDir) {
         content: [{ type: "text", text: buildTextSummary(conversation, dashboard) }],
         structuredContent: {
           view: "conversation",
-          dashboard,
-          conversation
+          dashboard: trimDashboardForModel(dashboard),
+          conversation: trimConversationForModel(conversation)
         }
       };
     }
@@ -22781,22 +22899,18 @@ function createMcpServer(dataDir) {
       description: "App-only tool persisting preset/multiplier settings and returning refreshed estimates.",
       inputSchema: {
         activePreset: external_exports.enum(["rookie", "normal", "senior", "god", "custom"]).optional(),
-        customMultipliers: external_exports.object({
-          coding: external_exports.number(),
-          reading: external_exports.number(),
-          debug: external_exports.number(),
-          writing: external_exports.number()
-        }).optional(),
+        customMultipliers: customMultipliersSchema.optional(),
         showFunComparisons: external_exports.boolean().optional(),
         includePromptPreview: external_exports.boolean().optional(),
         includeSubagentEffort: external_exports.boolean().optional(),
-        rangeDays: rangeSchema()
+        rangeDays: rangeSchema(),
+        conversationId: external_exports.string().optional()
       },
       _meta: { ui: { visibility: ["app"] } }
     },
     async (args) => {
-      const { rangeDays, ...patch } = args ?? {};
-      const result = service.saveSettings(patch, rangeDays ?? 7);
+      const { rangeDays, conversationId, ...patch } = args ?? {};
+      const result = service.saveSettings(patch, rangeDays ?? 7, conversationId);
       return {
         content: [{ type: "text", text: "ok" }],
         structuredContent: result
@@ -22809,12 +22923,13 @@ function createMcpServer(dataDir) {
       title: "App: Rescan All Conversations",
       description: "App-only tool that scans the local brain folder and refreshes all conversation stats.",
       inputSchema: {
-        rangeDays: rangeSchema()
+        rangeDays: rangeSchema(),
+        conversationId: external_exports.string().optional()
       },
       _meta: { ui: { visibility: ["app"] } }
     },
     async (args) => {
-      const result = service.rescanAll(args?.rangeDays ?? 7);
+      const result = service.rescanAll(args?.rangeDays ?? 7, args?.conversationId);
       return {
         content: [{ type: "text", text: "ok" }],
         structuredContent: result
@@ -22858,5 +22973,8 @@ if (isDirectCli) {
   APP_URI,
   createEffortService,
   createMcpServer,
-  loadAppHtml
+  customMultipliersSchema,
+  loadAppHtml,
+  parseDataDirArg,
+  trimConversationForModel
 });

@@ -8,6 +8,15 @@ const COLORS = {
   delegation: '#ec4899',
 } as const;
 
+export function esc(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function fmtMin(minutes: number): string {
   if (minutes < 1) return '<1 分钟';
   if (minutes < 60) return `${Math.round(minutes)} 分钟`;
@@ -28,10 +37,11 @@ export function renderShareBar(breakdown: EffortBreakdown): string {
   let x = 0;
   const rects = parts
     .map((p) => {
-      const w = (p.val / total) * 100;
+      const rawW = (p.val / total) * 100;
+      const drawW = Math.min(Math.max(rawW, 0.6), Math.max(0, 100 - x));
       const pct = Math.round((p.val / total) * 100);
-      const rect = `<rect x="${x.toFixed(2)}%" y="0" width="${Math.max(w, 0.6).toFixed(2)}%" height="10" fill="${p.color}"><title>${p.label}: ${fmtMin(p.val)} (${pct}%)</title></rect>`;
-      x += w;
+      const rect = `<rect x="${x.toFixed(2)}%" y="0" width="${drawW.toFixed(2)}%" height="10" fill="${p.color}"><title>${esc(`${p.label}: ${fmtMin(p.val)} (${pct}%)`)}</title></rect>`;
+      x += drawW;
       return rect;
     })
     .join('');
@@ -39,7 +49,7 @@ export function renderShareBar(breakdown: EffortBreakdown): string {
   const legend = parts
     .map((p) => {
       const pct = Math.round((p.val / total) * 100);
-      return `<span class="legend-item"><span class="legend-swatch" style="background:${p.color}"></span>${p.label} ${pct}% (${fmtMin(p.val)})</span>`;
+      return `<span class="legend-item"><span class="legend-swatch" style="background:${p.color}"></span>${esc(p.label)} ${pct}% (${esc(fmtMin(p.val))})</span>`;
     })
     .join('');
 
@@ -88,7 +98,7 @@ export function renderDailyChart(series: DailySeriesPoint[]): string {
         .join('');
 
       const label = pt.date.slice(5);
-      return `<g><title>${pt.date}: 共 ${fmtMin(pt.totalMin)}</title>${segs}<text x="${cx.toFixed(1)}" y="${chartH - 5}" text-anchor="middle" font-size="10" fill="var(--ae-text-muted)">${label}</text></g>`;
+      return `<g><title>${esc(`${pt.date}: 共 ${fmtMin(pt.totalMin)}`)}</title>${segs}<text x="${cx.toFixed(1)}" y="${chartH - 5}" text-anchor="middle" font-size="10" fill="var(--ae-text-muted)">${esc(label)}</text></g>`;
     })
     .join('');
 

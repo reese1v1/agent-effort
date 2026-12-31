@@ -41,14 +41,24 @@ const htmlTemplate = fs.readFileSync(path.join(root, 'ui', 'index.html'), 'utf8'
 const cssText = fs.readFileSync(path.join(root, 'ui', 'styles.css'), 'utf8');
 const jsText = uiResult.outputFiles[0].text;
 
-// Guard against premature </script> closing inside bundled JS.
+// Guard against premature </script> or </style> closing inside bundled assets.
+const safeCss = cssText.replace(/<\/style/gi, '<\\/style');
 const safeJs = jsText.replace(/<\/script/gi, '<\\/script');
 const singleHtml = htmlTemplate
-  .replace('/*__INLINE_CSS__*/', () => cssText)
+  .replace('/*__INLINE_CSS__*/', () => safeCss)
   .replace('/*__INLINE_JS__*/', () => safeJs);
 
-if (/https?:\/\/.*(\.js|\.css)/i.test(htmlTemplate)) {
-  throw new Error('CSP violation: ui/index.html must not reference external http(s) scripts or styles');
+const hasExternalHtmlRef =
+  /<(?:script|link)\b[\s\S]*?(?:src|href)\s*=\s*["']?\s*https?:\/\//i.test(htmlTemplate) ||
+  /@import\s+(?:url\(\s*)?["']?\s*https?:\/\//i.test(htmlTemplate) ||
+  /url\(\s*["']?\s*https?:\/\//i.test(htmlTemplate);
+const hasExternalCssRef =
+  /@import\s+(?:url\(\s*)?["']?\s*https?:\/\//i.test(cssText) ||
+  /url\(\s*["']?\s*https?:\/\//i.test(cssText);
+if (hasExternalHtmlRef || hasExternalCssRef) {
+  throw new Error(
+    'CSP violation: ui/index.html and ui/styles.css must not reference external http(s) scripts, styles, or URLs',
+  );
 }
 const htmlBytes = Buffer.byteLength(singleHtml, 'utf8');
 if (htmlBytes >= 10 * 1024 * 1024) {

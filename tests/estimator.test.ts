@@ -166,3 +166,57 @@ test('formatDuration and pickFunComparison format readable Chinese copy', () => 
   assert.ok(pickFunComparison(240).length > 0);
   assert.ok(pickFunComparison(600).length > 0);
 });
+
+test('formatDuration handles rounding boundaries and non-finite inputs', () => {
+  assert.equal(formatDuration(59.6), '约 1.0 小时');
+  assert.equal(formatDuration(479.9), '约 1.0 人日');
+  assert.equal(formatDuration(479.4), '约 1.0 人日');
+  assert.equal(formatDuration(Number.NaN), '—');
+  assert.equal(formatDuration(Number.POSITIVE_INFINITY), '—');
+  assert.equal(formatDuration(Number.NEGATIVE_INFINITY), '—');
+});
+
+test('aggregateDashboard buckets dailySeries by local YYYY-MM-DD and guards invalid timestamps', () => {
+  const localLate = new Date(2026, 11, 31, 0, 30, 0); // 00:30 local time
+  const localYear = localLate.getFullYear();
+  const localMonth = String(localLate.getMonth() + 1).padStart(2, '0');
+  const localDay = String(localLate.getDate()).padStart(2, '0');
+  const expectedLocalDate = `${localYear}-${localMonth}-${localDay}`;
+  const now = new Date(localLate.getTime() + 60 * 60 * 1000);
+
+  const conv = (id: string, startedAt: string): ConversationRecord => ({
+    id,
+    title: `Conv ${id}`,
+    transcriptPath: `/fake/${id}.jsonl`,
+    fileSize: 100,
+    mtimeMs: 100,
+    parsedByteOffset: 100,
+    updatedAt: startedAt,
+    turns: [
+      emptyTurn({
+        startedAt,
+        endedAt: startedAt,
+        aiDurationSec: 30,
+        filesTouched: [{ bucket: 'code', addedLines: 20, removedLines: 0, editedBlocks: 1 }],
+      }),
+    ],
+  });
+
+  const store: StatsStore = {
+    version: 1,
+    conversations: {
+      valid: conv('valid', localLate.toISOString()),
+      invalid: conv('invalid', 'invalid-date'),
+    },
+  };
+
+  const d1 = aggregateDashboard(store, DEFAULT_SETTINGS, 1, now);
+  assert.equal(d1.conversationCount, 1);
+  assert.equal(d1.dailySeries.length, 1);
+  assert.equal(d1.dailySeries[0].date, expectedLocalDate);
+
+  const dAll = aggregateDashboard(store, DEFAULT_SETTINGS, 0, now);
+  assert.equal(dAll.conversationCount, 2);
+  assert.equal(dAll.dailySeries.length, 1);
+  assert.equal(dAll.dailySeries[0].date, expectedLocalDate);
+});

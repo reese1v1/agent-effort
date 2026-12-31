@@ -94,6 +94,8 @@ var LOW_SIGNAL_NAMES = /* @__PURE__ */ new Set([
   "composer.lock"
 ]);
 var HEAVY_CMD_RE = /\b(npm|pnpm|yarn|bun)\s+(test|run\s+(build|test|lint|typecheck)|install|ci)\b|\b(tsc|pytest|vitest|jest|cargo\s+(build|test|check)|go\s+(build|test)|mvn|gradle|dotnet\s+(build|test)|make|docker\s+build|esbuild|vite\s+build)\b/i;
+var LOW_SIGNAL_DIR_RE = /(?:^|\/)(?:node_modules|dist)\//;
+var TEST_DIR_RE = /(?:^|\/)(?:tests|__tests__)\//;
 function safeParseArg(value) {
   if (typeof value !== "string") {
     return value;
@@ -112,13 +114,28 @@ function safeParseArg(value) {
     return value;
   }
 }
+function safeParseTextArg(value) {
+  if (typeof value !== "string") {
+    return value;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || trimmed[0] !== '"') {
+    return value;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    return typeof parsed === "string" ? parsed : value;
+  } catch {
+    return value;
+  }
+}
 function classifyFileBucket(filePath) {
   const normalized = filePath.replace(/\\/g, "/").toLowerCase();
   const base = import_node_path.default.posix.basename(normalized);
-  if (LOW_SIGNAL_NAMES.has(base) || base.endsWith(".min.js") || base.endsWith(".min.css") || base.endsWith(".map") || normalized.includes("/node_modules/") || normalized.includes("/dist/")) {
+  if (LOW_SIGNAL_NAMES.has(base) || base.endsWith(".min.js") || base.endsWith(".min.css") || base.endsWith(".map") || LOW_SIGNAL_DIR_RE.test(normalized)) {
     return "low_signal";
   }
-  if (/\.(test|spec)\.[^./]+$/.test(base) || /^test_[^/]+\.py$/.test(base) || normalized.includes("/tests/") || normalized.includes("/__tests__/")) {
+  if (/\.(test|spec)\.[^./]+$/.test(base) || /^test_[^/]+\.py$/.test(base) || TEST_DIR_RE.test(normalized)) {
     return "test";
   }
   const ext = import_node_path.default.posix.extname(base);
@@ -239,6 +256,27 @@ function deriveConversationTitle(turns, fallbackId = "\u5BF9\u8BDD") {
   }
   return `\u5BF9\u8BDD ${fallbackId.slice(0, 8)}`;
 }
+function readFileSliceSync(filePath, startOffset, totalSize) {
+  const bytesToRead = totalSize - startOffset;
+  if (bytesToRead <= 0) {
+    return Buffer.alloc(0);
+  }
+  const fd = import_node_fs.default.openSync(filePath, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(bytesToRead);
+    let offset = 0;
+    while (offset < bytesToRead) {
+      const bytesRead = import_node_fs.default.readSync(fd, buffer, offset, bytesToRead - offset, startOffset + offset);
+      if (bytesRead === 0) {
+        return buffer.subarray(0, offset);
+      }
+      offset += bytesRead;
+    }
+    return buffer;
+  } finally {
+    import_node_fs.default.closeSync(fd);
+  }
+}
 function parseTranscriptIncremental(transcriptPath, options) {
   const stat = import_node_fs.default.statSync(transcriptPath);
   const convId = options?.conversationId ?? options?.previous?.id ?? import_node_path.default.basename(import_node_path.default.dirname(import_node_path.default.dirname(import_node_path.default.dirname(transcriptPath))));
@@ -247,8 +285,7 @@ function parseTranscriptIncremental(transcriptPath, options) {
   const canResume = previous && previous.transcriptPath === transcriptPath && stat.size >= previous.fileSize && previous.parsedByteOffset >= 0 && previous.parsedByteOffset <= stat.size;
   const startOffset = canResume ? previous.parsedByteOffset : 0;
   const committedTurns = canResume && previous.turns.length > 0 ? previous.turns.slice(0, -1) : [];
-  const fileBuf = import_node_fs.default.readFileSync(transcriptPath);
-  const sliceBuf = startOffset > 0 ? fileBuf.subarray(startOffset) : fileBuf;
+  const sliceBuf = readFileSliceSync(transcriptPath, startOffset, stat.size);
   let fullSizes = null;
   const getFullByteLength = (stepIndex, fallbackText) => {
     if (typeof stepIndex !== "number") {
@@ -276,7 +313,6 @@ function parseTranscriptIncremental(transcriptPath, options) {
   };
   let cursor = 0;
   let lastValidEndOffset = startOffset;
-  let hasMalformedTail = false;
   while (cursor < sliceBuf.length) {
     const lineStartAbs = startOffset + cursor;
     const nlIdx = sliceBuf.indexOf(10, cursor);
@@ -294,7 +330,6 @@ function parseTranscriptIncremental(transcriptPath, options) {
       entry = JSON.parse(lineStr);
     } catch {
       if (!hasNewline) {
-        hasMalformedTail = true;
         break;
       }
       lastValidEndOffset = startOffset + cursor;
@@ -334,19 +369,22 @@ function parseTranscriptIncremental(transcriptPath, options) {
       const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
       pendingTools = [];
       for (const tc of calls) {
+        if (!tc || typeof tc !== "object") {
+          continue;
+        }
         const name = typeof tc.name === "string" ? tc.name : "";
         const args = tc.args ?? {};
         currentTurn.toolCallCount += 1;
         if (name === "read_file" || name === "view_file") {
-          const p = safeParseArg(args.Path ?? args.AbsolutePath);
+          const p = safeParseTextArg(args.Path ?? args.AbsolutePath);
           const filePath = typeof p === "string" ? p : "";
           pendingTools.push({ name, filePath });
           continue;
         }
         if (name === "write_file" || name === "write_to_file") {
-          const p = safeParseArg(args.Path ?? args.TargetFile);
+          const p = safeParseTextArg(args.Path ?? args.TargetFile);
           const filePath = typeof p === "string" ? p : "unknown";
-          const content = safeParseArg(args.Content ?? args.CodeContent);
+          const content = safeParseTextArg(args.Content ?? args.CodeContent);
           const touch = getOrCreateFileTouch(currentTouchMap, filePath);
           touch.addedLines += countLines(content);
           touch.editedBlocks += 1;
@@ -355,7 +393,7 @@ function parseTranscriptIncremental(transcriptPath, options) {
           continue;
         }
         if (name === "edit_file" || name === "replace_file_content" || name === "multi_replace_file_content") {
-          const p = safeParseArg(args.Path ?? args.TargetFile);
+          const p = safeParseTextArg(args.Path ?? args.TargetFile);
           const filePath = typeof p === "string" ? p : "unknown";
           const touch = getOrCreateFileTouch(currentTouchMap, filePath);
           const editsRaw = safeParseArg(args.Edits ?? args.ReplacementChunks);
@@ -363,14 +401,14 @@ function parseTranscriptIncremental(transcriptPath, options) {
             for (const item of editsRaw) {
               if (item && typeof item === "object") {
                 const rec = item;
-                touch.addedLines += countLines(safeParseArg(rec.Replacement ?? rec.ReplacementContent));
-                touch.removedLines += countLines(safeParseArg(rec.Target ?? rec.TargetContent));
+                touch.addedLines += countLines(safeParseTextArg(rec.Replacement ?? rec.ReplacementContent));
+                touch.removedLines += countLines(safeParseTextArg(rec.Target ?? rec.TargetContent));
                 touch.editedBlocks += 1;
               }
             }
           } else {
-            touch.addedLines += countLines(safeParseArg(args.Replacement ?? args.ReplacementContent));
-            touch.removedLines += countLines(safeParseArg(args.Target ?? args.TargetContent));
+            touch.addedLines += countLines(safeParseTextArg(args.Replacement ?? args.ReplacementContent));
+            touch.removedLines += countLines(safeParseTextArg(args.Target ?? args.TargetContent));
             touch.editedBlocks += 1;
           }
           editedSinceLastCmd = true;
@@ -378,7 +416,7 @@ function parseTranscriptIncremental(transcriptPath, options) {
           continue;
         }
         if (name === "run_command") {
-          const cmd = String(safeParseArg(args.CommandLine) ?? "");
+          const cmd = String(safeParseTextArg(args.CommandLine) ?? "");
           if (isHeavyCommand(cmd)) {
             currentTurn.heavyCmds += 1;
           } else {
@@ -398,7 +436,7 @@ function parseTranscriptIncremental(transcriptPath, options) {
         }
         if (name === "invoke_subagent" || name === "run_workflow") {
           currentTurn.subagentCalls += 1;
-          const typeName = String(safeParseArg(args.TypeName) ?? "").toLowerCase();
+          const typeName = String(safeParseTextArg(args.TypeName) ?? "").toLowerCase();
           if (typeName === "browser") {
             currentTurn.browserActions += 1;
           }
@@ -406,6 +444,13 @@ function parseTranscriptIncremental(transcriptPath, options) {
           continue;
         }
         pendingTools.push({ name });
+      }
+      continue;
+    }
+    if (entry.type === "ERROR_MESSAGE") {
+      const matched = pendingTools.shift();
+      if (matched && matched.name === "run_command") {
+        currentTurn.commandsFailed += 1;
       }
       continue;
     }
@@ -432,7 +477,7 @@ function parseTranscriptIncremental(transcriptPath, options) {
   }
   commitCurrentTurn();
   const updatedAt = turns.length > 0 ? turns[turns.length - 1].endedAt : new Date(stat.mtimeMs).toISOString();
-  const parsedByteOffset = currentTurn ? currentTurnStartOffset : hasMalformedTail ? lastValidEndOffset : lastValidEndOffset;
+  const parsedByteOffset = currentTurn ? currentTurnStartOffset : lastValidEndOffset;
   return {
     id: convId,
     title: deriveConversationTitle(turns, convId),
@@ -532,21 +577,25 @@ function atomicWriteFileSync(targetPath, content, options) {
   import_node_fs2.default.mkdirSync(import_node_path2.default.dirname(targetPath), { recursive: true });
   const renameFn = options?.renameFn ?? import_node_fs2.default.renameSync;
   const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  import_node_fs2.default.writeFileSync(tmpPath, content, "utf8");
   let lastErr;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      renameFn(tmpPath, targetPath);
-      return;
-    } catch (err) {
-      lastErr = err;
-      const code = err?.code;
-      if ((code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 2) {
-        sleepSync(20 * (attempt + 1));
-        continue;
+  try {
+    import_node_fs2.default.writeFileSync(tmpPath, content, "utf8");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        renameFn(tmpPath, targetPath);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const code = err?.code;
+        if ((code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 2) {
+          sleepSync(20 * (attempt + 1));
+          continue;
+        }
+        break;
       }
-      break;
     }
+  } catch (err) {
+    lastErr = err;
   }
   try {
     import_node_fs2.default.unlinkSync(tmpPath);
@@ -573,7 +622,7 @@ function loadStore(dataDir) {
   }
   try {
     const parsed = JSON.parse(import_node_fs2.default.readFileSync(filePath, "utf8"));
-    if (parsed && parsed.version === 1 && parsed.conversations && typeof parsed.conversations === "object") {
+    if (parsed && parsed.version === 1 && parsed.conversations && typeof parsed.conversations === "object" && !Array.isArray(parsed.conversations)) {
       return { version: 1, conversations: parsed.conversations };
     }
     return { version: 1, conversations: {} };

@@ -33,22 +33,26 @@ export function atomicWriteFileSync(
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   const renameFn = options?.renameFn ?? fs.renameSync;
   const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, content, 'utf8');
 
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      renameFn(tmpPath, targetPath);
-      return;
-    } catch (err) {
-      lastErr = err;
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if ((code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') && attempt < 2) {
-        sleepSync(20 * (attempt + 1));
-        continue;
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        renameFn(tmpPath, targetPath);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if ((code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') && attempt < 2) {
+          sleepSync(20 * (attempt + 1));
+          continue;
+        }
+        break;
       }
-      break;
     }
+  } catch (err) {
+    lastErr = err;
   }
 
   try {
@@ -74,12 +78,21 @@ export function loadSettings(dataDir: string): PluginSettings {
 
 export function saveSettings(dataDir: string, settings: Partial<PluginSettings>): PluginSettings {
   const current = loadSettings(dataDir);
+  let mergedMultipliers = current.customMultipliers;
+  if (settings.customMultipliers) {
+    mergedMultipliers = { ...current.customMultipliers };
+    for (const [key, value] of Object.entries(settings.customMultipliers) as Array<
+      [keyof PluginSettings['customMultipliers'], number | undefined]
+    >) {
+      if (value !== undefined) {
+        mergedMultipliers[key] = value;
+      }
+    }
+  }
   const merged = normalizeSettings({
     ...current,
     ...settings,
-    customMultipliers: settings.customMultipliers
-      ? { ...current.customMultipliers, ...settings.customMultipliers }
-      : current.customMultipliers,
+    customMultipliers: mergedMultipliers,
   });
   atomicWriteFileSync(path.join(dataDir, SETTINGS_FILE), JSON.stringify(merged, null, 2));
   return merged;
@@ -92,7 +105,13 @@ export function loadStore(dataDir: string): StatsStore {
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<StatsStore>;
-    if (parsed && parsed.version === 1 && parsed.conversations && typeof parsed.conversations === 'object') {
+    if (
+      parsed &&
+      parsed.version === 1 &&
+      parsed.conversations &&
+      typeof parsed.conversations === 'object' &&
+      !Array.isArray(parsed.conversations)
+    ) {
       return { version: 1, conversations: parsed.conversations };
     }
     return { version: 1, conversations: {} };

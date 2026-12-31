@@ -90,3 +90,54 @@ test('scanAllBrains discovers nested transcripts and is idempotent on re-scan', 
   assert.ok(rec);
   assert.equal(rec.turns.length, 1);
 });
+
+test('saveSettings ignores explicit undefined keys inside customMultipliers', () => {
+  const dataDir = makeTempDir();
+  try {
+    saveSettings(dataDir, {
+      customMultipliers: { coding: 1.8, reading: 0.7, debug: 1.4, writing: 0.9 },
+    });
+    const updated = saveSettings(dataDir, {
+      customMultipliers: { coding: undefined, reading: 1.2 } as unknown as typeof DEFAULT_SETTINGS.customMultipliers,
+    });
+    assert.equal(updated.customMultipliers.coding, 1.8);
+    assert.equal(updated.customMultipliers.reading, 1.2);
+    assert.equal(updated.customMultipliers.debug, 1.4);
+    assert.equal(updated.customMultipliers.writing, 0.9);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('loadStore rejects array conversations in stats.json', () => {
+  const dataDir = makeTempDir();
+  try {
+    fs.writeFileSync(path.join(dataDir, 'stats.json'), JSON.stringify({ version: 1, conversations: [] }), 'utf8');
+    assert.deepEqual(loadStore(dataDir), { version: 1, conversations: {} });
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('atomicWriteFileSync cleans up tmp file when writeFileSync throws', () => {
+  const dir = makeTempDir();
+  try {
+    const target = path.join(dir, 'stats.json');
+    const origWrite = fs.writeFileSync;
+    fs.writeFileSync = ((filePath: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView, ...rest: unknown[]) => {
+      if (typeof filePath === 'string' && filePath.endsWith('.tmp')) {
+        origWrite(filePath, 'partial', 'utf8');
+        throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      }
+      return origWrite(filePath, data, ...(rest as [BufferEncoding]));
+    }) as typeof fs.writeFileSync;
+    try {
+      assert.throws(() => atomicWriteFileSync(target, '{"ok":true}'), /ENOSPC/);
+    } finally {
+      fs.writeFileSync = origWrite;
+    }
+    assert.deepEqual(fs.readdirSync(dir), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
