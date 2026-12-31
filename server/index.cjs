@@ -21911,7 +21911,7 @@ function pickFunComparison(totalMinutes) {
     return "\u76F8\u5F53\u4E8E\u76F4\u63A5\u4E3A\u4F60\u625B\u6389\u4E86\u5927\u534A\u4E2A\u5DE5\u4F5C\u65E5";
   }
   const days = (totalMinutes / 480).toFixed(1);
-  const coffees = Math.max(2, Math.round(totalMinutes / 180));
+  const coffees = Math.max(2, Math.round(totalMinutes / 480 * 2));
   return `\u76F8\u5F53\u4E8E\u66FF\u4F60\u809D\u4E86 ${days} \u4E2A\u5DE5\u4F5C\u65E5\uFF0C\u5C11\u559D\u7EA6 ${coffees} \u676F\u7EED\u547D\u5496\u5561`;
 }
 function aggregateDashboard(store, settings, rangeDays, now = /* @__PURE__ */ new Date()) {

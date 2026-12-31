@@ -165,6 +165,9 @@ test('formatDuration and pickFunComparison format readable Chinese copy', () => 
   assert.ok(pickFunComparison(30).length > 0);
   assert.ok(pickFunComparison(240).length > 0);
   assert.ok(pickFunComparison(600).length > 0);
+  // Default coffee ratio: 2 cups per 1 workday (480 min)
+  assert.equal(pickFunComparison(480), '相当于替你肝了 1.0 个工作日，少喝约 2 杯续命咖啡');
+  assert.equal(pickFunComparison(1440), '相当于替你肝了 3.0 个工作日，少喝约 6 杯续命咖啡');
 });
 
 test('formatDuration handles rounding boundaries and non-finite inputs', () => {

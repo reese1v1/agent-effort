@@ -164,7 +164,7 @@ export function pickFunComparison(totalMinutes: number): string {
     return '相当于直接为你扛掉了大半个工作日';
   }
   const days = (totalMinutes / 480).toFixed(1);
-  const coffees = Math.max(2, Math.round(totalMinutes / 180));
+  const coffees = Math.max(2, Math.round((totalMinutes / 480) * 2));
   return `相当于替你肝了 ${days} 个工作日，少喝约 ${coffees} 杯续命咖啡`;
 }
 
