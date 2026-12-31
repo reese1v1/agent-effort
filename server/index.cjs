@@ -3292,8 +3292,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path4) {
-      let input = path4;
+    function removeDotSegments(path5) {
+      let input = path5;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3367,11 +3367,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path4) {
-      if (path4 === "" || path4[0] === "/") {
-        return removeDotSegments(path4);
+    function removeDotSegmentsRelative(path5) {
+      if (path5 === "" || path5[0] === "/") {
+        return removeDotSegments(path5);
       }
-      const segments = path4.split("/");
+      const segments = path5.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -3734,8 +3734,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path4 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path4 && path4 !== "/" ? path4 : void 0;
+        const path5 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path5 && path5 !== "/" ? path5 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -7299,12 +7299,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs4, exportName) {
+    function addFormats(ajv, list, fs5, exportName) {
       var _a;
       var _b;
       (_a = (_b = ajv.opts.code).formats) !== null && _a !== void 0 ? _a : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs4[f]);
+        ajv.addFormat(f, fs5[f]);
     }
     module2.exports = exports2 = formatsPlugin;
     Object.defineProperty(exports2, "__esModule", { value: true });
@@ -7324,8 +7324,8 @@ __export(server_exports, {
   trimConversationForModel: () => trimConversationForModel
 });
 module.exports = __toCommonJS(server_exports);
-var import_node_fs3 = __toESM(require("node:fs"), 1);
-var import_node_path3 = __toESM(require("node:path"), 1);
+var import_node_fs4 = __toESM(require("node:fs"), 1);
+var import_node_path4 = __toESM(require("node:path"), 1);
 
 // node_modules/zod/v3/external.js
 var external_exports = {};
@@ -7805,8 +7805,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path4, errorMaps, issueData } = params;
-  const fullPath = [...path4, ...issueData.path || []];
+  const { data, path: path5, errorMaps, issueData } = params;
+  const fullPath = [...path5, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -7922,11 +7922,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path4, key) {
+  constructor(parent, value, path5, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path4;
+    this._path = path5;
     this._key = key;
   }
   get path() {
@@ -11564,10 +11564,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path4) {
-  if (!path4)
+function getElementAtPath(obj, path5) {
+  if (!path5)
     return obj;
-  return path4.reduce((acc, key) => acc?.[key], obj);
+  return path5.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11887,11 +11887,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path4, issues) {
+function prefixIssues(path5, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path4);
+    iss.path.unshift(path5);
     return iss;
   });
 }
@@ -15304,11 +15304,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path4) {
-  if (path4.length === 0) {
+function getDotPath(path5) {
+  if (path5.length === 0) {
     return "object root";
   }
-  return path4.reduce((acc, seg, index) => {
+  return path5.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -22569,6 +22569,103 @@ function scanAllBrains(dataDir, brainDir = defaultBrainDir(), options) {
   };
 }
 
+// src/titles.ts
+var import_node_fs3 = __toESM(require("node:fs"), 1);
+var import_node_os2 = __toESM(require("node:os"), 1);
+var import_node_path3 = __toESM(require("node:path"), 1);
+function defaultSmartTitleMetaPath() {
+  return import_node_path3.default.join(import_node_os2.default.homedir(), ".gemini", "antigravity", "plugin_data", "smart-chat-title", "metadata.json");
+}
+function readSmartTitleOverrides(metaPath = defaultSmartTitleMetaPath()) {
+  const result = /* @__PURE__ */ new Map();
+  if (!import_node_fs3.default.existsSync(metaPath)) {
+    return result;
+  }
+  try {
+    const parsed = JSON.parse(import_node_fs3.default.readFileSync(metaPath, "utf8"));
+    const items = parsed?.items;
+    if (!items || typeof items !== "object" || Array.isArray(items)) {
+      return result;
+    }
+    for (const [id, item] of Object.entries(items)) {
+      const aiTitle = typeof item?.aiTitle === "string" ? item.aiTitle.trim() : "";
+      if (aiTitle) {
+        result.set(id, aiTitle);
+      }
+    }
+  } catch {
+    return result;
+  }
+  return result;
+}
+async function fetchNativeTitles(options) {
+  const result = /* @__PURE__ */ new Map();
+  const rawAddr = (options?.address ?? process.env.ANTIGRAVITY_LS_ADDRESS ?? "").trim();
+  const csrfToken = (options?.csrfToken ?? process.env.ANTIGRAVITY_CSRF_TOKEN ?? "").trim();
+  if (!rawAddr || !csrfToken) {
+    return result;
+  }
+  const host = rawAddr.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const fetchFn = options?.fetchFn ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? 1200;
+  let pageToken = "";
+  for (let page = 0; page < 10; page++) {
+    try {
+      const body = {
+        pageSize: 100,
+        includeArchived: true
+      };
+      if (pageToken) {
+        body.pageToken = pageToken;
+      }
+      const resp = await fetchFn(
+        `http://${host}/product.v1.ConversationService/ListConversations`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrfToken
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(timeoutMs)
+        }
+      );
+      if (!resp.ok) {
+        break;
+      }
+      const data = await resp.json();
+      for (const conv of data.conversations ?? []) {
+        if (!conv?.id) continue;
+        const annTitle = typeof conv.annotations?.title === "string" ? conv.annotations.title.trim() : "";
+        const summary = typeof conv.state?.summary === "string" ? conv.state.summary.trim() : "";
+        const chosen = annTitle || summary;
+        if (chosen) {
+          result.set(conv.id, chosen);
+        }
+      }
+      if (!data.nextPageToken) {
+        break;
+      }
+      pageToken = data.nextPageToken;
+    } catch {
+      break;
+    }
+  }
+  return result;
+}
+function applyTitleOverrides(store, titles) {
+  if (titles.size === 0) {
+    return store;
+  }
+  const conversations = {};
+  for (const [id, conv] of Object.entries(store.conversations)) {
+    const override = titles.get(id);
+    conversations[id] = override ? { ...conv, title: override } : conv;
+  }
+  return { version: store.version, conversations };
+}
+
 // src/server.ts
 var APP_URI = "ui://agent-effort/app.html";
 var APP_MIME = "text/html;profile=mcp-app";
@@ -22613,21 +22710,43 @@ function trimDashboardForModel(dashboard) {
 }
 function loadAppHtml() {
   const overridePath = process.env.AGENT_EFFORT_APP_HTML;
-  if (overridePath && import_node_fs3.default.existsSync(overridePath)) {
-    return import_node_fs3.default.readFileSync(overridePath, "utf8");
+  if (overridePath && import_node_fs4.default.existsSync(overridePath)) {
+    return import_node_fs4.default.readFileSync(overridePath, "utf8");
   }
-  const bundledPath = import_node_path3.default.join(__dirname, "app.html");
-  if (import_node_fs3.default.existsSync(bundledPath)) {
-    return import_node_fs3.default.readFileSync(bundledPath, "utf8");
+  const bundledPath = import_node_path4.default.join(__dirname, "app.html");
+  if (import_node_fs4.default.existsSync(bundledPath)) {
+    return import_node_fs4.default.readFileSync(bundledPath, "utf8");
   }
-  const fallbackPath = import_node_path3.default.resolve(process.cwd(), "server", "app.html");
-  if (import_node_fs3.default.existsSync(fallbackPath)) {
-    return import_node_fs3.default.readFileSync(fallbackPath, "utf8");
+  const fallbackPath = import_node_path4.default.resolve(process.cwd(), "server", "app.html");
+  if (import_node_fs4.default.existsSync(fallbackPath)) {
+    return import_node_fs4.default.readFileSync(fallbackPath, "utf8");
   }
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Agent Effort</title></head><body><p>app.html not built yet. Run npm run build.</p></body></html>';
 }
 function createEffortService(dataDir, options) {
   const brainDir = options?.brainDir ?? defaultBrainDir();
+  const smartMetaPath = options?.smartMetaPath ?? defaultSmartTitleMetaPath();
+  let nativeTitleCache = /* @__PURE__ */ new Map();
+  let nativeFetchedAt = 0;
+  const TITLE_CACHE_TTL_MS = 5e3;
+  const refreshTitles = async (force = false) => {
+    const now = Date.now();
+    if (!force && nativeFetchedAt > 0 && now - nativeFetchedAt < TITLE_CACHE_TTL_MS) {
+      return;
+    }
+    const fetched = await fetchNativeTitles();
+    if (fetched.size > 0) {
+      nativeTitleCache = fetched;
+    }
+    nativeFetchedAt = now;
+  };
+  const applyResolvedTitles = (store) => {
+    const merged = readSmartTitleOverrides(smartMetaPath);
+    for (const [id, title] of nativeTitleCache) {
+      merged.set(id, title);
+    }
+    return applyTitleOverrides(store, merged);
+  };
   const ensureBackfilledInternal = () => {
     const store = loadStore(dataDir);
     if (Object.keys(store.conversations).length === 0) {
@@ -22641,17 +22760,18 @@ function createEffortService(dataDir, options) {
   };
   const getDashboard = (rangeDays = 7) => {
     ensureBackfilledInternal();
-    const store = loadStore(dataDir);
+    const store = applyResolvedTitles(loadStore(dataDir));
     const settings = loadSettings(dataDir);
     return aggregateDashboard(store, settings, rangeDays);
   };
   const getConversation = (conversationId) => {
     const didBackfill = ensureBackfilledInternal();
-    let store = loadStore(dataDir);
-    if (conversationId && !store.conversations[conversationId] && !didBackfill) {
+    let rawStore = loadStore(dataDir);
+    if (conversationId && !rawStore.conversations[conversationId] && !didBackfill) {
       scanAllBrains(dataDir, brainDir);
-      store = loadStore(dataDir);
+      rawStore = loadStore(dataDir);
     }
+    const store = applyResolvedTitles(rawStore);
     const settings = loadSettings(dataDir);
     const all = Object.values(store.conversations).sort(
       (a, b) => b.updatedAt.localeCompare(a.updatedAt)
@@ -22706,7 +22826,7 @@ function createEffortService(dataDir, options) {
   };
   const exportJson = () => {
     ensureBackfilled();
-    const store = loadStore(dataDir);
+    const store = applyResolvedTitles(loadStore(dataDir));
     const settings = loadSettings(dataDir);
     const dash = aggregateDashboard(store, settings, 0);
     const { presets: _presets, ...summary } = dash;
@@ -22756,6 +22876,7 @@ function createEffortService(dataDir, options) {
   };
   return {
     ensureBackfilled,
+    refreshTitles,
     getDashboard,
     getConversation,
     saveSettings: saveSettingsAndRefresh,
@@ -22823,6 +22944,7 @@ function createMcpServer(dataDir) {
       }
     },
     async (args) => {
+      await service.refreshTitles();
       const rangeDays = args?.rangeDays ?? 7;
       const dashboard = service.getDashboard(rangeDays);
       const conversation = service.getConversation(args?.conversationId);
@@ -22850,6 +22972,7 @@ function createMcpServer(dataDir) {
       }
     },
     async (args) => {
+      await service.refreshTitles();
       const dashboard = service.getDashboard(7);
       const conversation = service.getConversation(args?.conversationId);
       return {
@@ -22873,6 +22996,7 @@ function createMcpServer(dataDir) {
       _meta: { ui: { visibility: ["app"] } }
     },
     async (args) => {
+      await service.refreshTitles();
       const dashboard = service.getDashboard(args?.rangeDays ?? 7);
       return {
         content: [{ type: "text", text: "ok" }],
@@ -22891,6 +23015,7 @@ function createMcpServer(dataDir) {
       _meta: { ui: { visibility: ["app"] } }
     },
     async (args) => {
+      await service.refreshTitles();
       const conversation = service.getConversation(args?.conversationId);
       return {
         content: [{ type: "text", text: "ok" }],
@@ -22915,6 +23040,7 @@ function createMcpServer(dataDir) {
       _meta: { ui: { visibility: ["app"] } }
     },
     async (args) => {
+      await service.refreshTitles();
       const { rangeDays, conversationId, ...patch } = args ?? {};
       const result = service.saveSettings(patch, rangeDays ?? 7, conversationId);
       return {
@@ -22935,6 +23061,7 @@ function createMcpServer(dataDir) {
       _meta: { ui: { visibility: ["app"] } }
     },
     async (args) => {
+      await service.refreshTitles(true);
       const result = service.rescanAll(args?.rangeDays ?? 7, args?.conversationId);
       return {
         content: [{ type: "text", text: "ok" }],
@@ -22951,6 +23078,7 @@ function createMcpServer(dataDir) {
       _meta: { ui: { visibility: ["app"] } }
     },
     async () => {
+      await service.refreshTitles();
       const exported = service.exportJson();
       return {
         content: [{ type: "text", text: "ok" }],

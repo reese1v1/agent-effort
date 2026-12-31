@@ -18,10 +18,17 @@ import {
   saveSettings,
   scanAllBrains,
 } from './store.ts';
+import {
+  applyTitleOverrides,
+  defaultSmartTitleMetaPath,
+  fetchNativeTitles,
+  readSmartTitleOverrides,
+} from './titles.ts';
 import type {
   ConversationDetailPayload,
   DashboardPayload,
   PluginSettings,
+  StatsStore,
 } from './types.ts';
 
 export const APP_URI = 'ui://agent-effort/app.html';
@@ -93,6 +100,7 @@ export function loadAppHtml(): string {
 
 export interface EffortService {
   ensureBackfilled(): void;
+  refreshTitles(force?: boolean): Promise<void>;
   getDashboard(rangeDays?: 1 | 7 | 30 | 0): DashboardPayload;
   getConversation(conversationId?: string): ConversationDetailPayload | null;
   saveSettings(
@@ -155,9 +163,33 @@ export interface EffortService {
 
 export function createEffortService(
   dataDir: string,
-  options?: { brainDir?: string },
+  options?: { brainDir?: string; smartMetaPath?: string },
 ): EffortService {
   const brainDir = options?.brainDir ?? defaultBrainDir();
+  const smartMetaPath = options?.smartMetaPath ?? defaultSmartTitleMetaPath();
+  let nativeTitleCache = new Map<string, string>();
+  let nativeFetchedAt = 0;
+  const TITLE_CACHE_TTL_MS = 5000;
+
+  const refreshTitles = async (force = false): Promise<void> => {
+    const now = Date.now();
+    if (!force && nativeFetchedAt > 0 && now - nativeFetchedAt < TITLE_CACHE_TTL_MS) {
+      return;
+    }
+    const fetched = await fetchNativeTitles();
+    if (fetched.size > 0) {
+      nativeTitleCache = fetched;
+    }
+    nativeFetchedAt = now;
+  };
+
+  const applyResolvedTitles = (store: StatsStore): StatsStore => {
+    const merged = readSmartTitleOverrides(smartMetaPath);
+    for (const [id, title] of nativeTitleCache) {
+      merged.set(id, title);
+    }
+    return applyTitleOverrides(store, merged);
+  };
 
   const ensureBackfilledInternal = (): boolean => {
     const store = loadStore(dataDir);
@@ -174,18 +206,19 @@ export function createEffortService(
 
   const getDashboard = (rangeDays: 1 | 7 | 30 | 0 = 7): DashboardPayload => {
     ensureBackfilledInternal();
-    const store = loadStore(dataDir);
+    const store = applyResolvedTitles(loadStore(dataDir));
     const settings = loadSettings(dataDir);
     return aggregateDashboard(store, settings, rangeDays);
   };
 
   const getConversation = (conversationId?: string): ConversationDetailPayload | null => {
     const didBackfill = ensureBackfilledInternal();
-    let store = loadStore(dataDir);
-    if (conversationId && !store.conversations[conversationId] && !didBackfill) {
+    let rawStore = loadStore(dataDir);
+    if (conversationId && !rawStore.conversations[conversationId] && !didBackfill) {
       scanAllBrains(dataDir, brainDir);
-      store = loadStore(dataDir);
+      rawStore = loadStore(dataDir);
     }
+    const store = applyResolvedTitles(rawStore);
     const settings = loadSettings(dataDir);
     const all = Object.values(store.conversations).sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt),
@@ -252,7 +285,7 @@ export function createEffortService(
 
   const exportJson = () => {
     ensureBackfilled();
-    const store = loadStore(dataDir);
+    const store = applyResolvedTitles(loadStore(dataDir));
     const settings = loadSettings(dataDir);
     const dash = aggregateDashboard(store, settings, 0);
     const { presets: _presets, ...summary } = dash;
@@ -307,6 +340,7 @@ export function createEffortService(
 
   return {
     ensureBackfilled,
+    refreshTitles,
     getDashboard,
     getConversation,
     saveSettings: saveSettingsAndRefresh,
@@ -385,6 +419,7 @@ export function createMcpServer(dataDir: string): McpServer {
       },
     },
     async (args) => {
+      await service.refreshTitles();
       const rangeDays = args?.rangeDays ?? 7;
       const dashboard = service.getDashboard(rangeDays);
       const conversation = service.getConversation(args?.conversationId);
@@ -413,6 +448,7 @@ export function createMcpServer(dataDir: string): McpServer {
       },
     },
     async (args) => {
+      await service.refreshTitles();
       const dashboard = service.getDashboard(7);
       const conversation = service.getConversation(args?.conversationId);
       return {
@@ -437,6 +473,7 @@ export function createMcpServer(dataDir: string): McpServer {
       _meta: { ui: { visibility: ['app'] } },
     },
     async (args) => {
+      await service.refreshTitles();
       const dashboard = service.getDashboard(args?.rangeDays ?? 7);
       return {
         content: [{ type: 'text', text: 'ok' }],
@@ -456,6 +493,7 @@ export function createMcpServer(dataDir: string): McpServer {
       _meta: { ui: { visibility: ['app'] } },
     },
     async (args) => {
+      await service.refreshTitles();
       const conversation = service.getConversation(args?.conversationId);
       return {
         content: [{ type: 'text', text: 'ok' }],
@@ -481,6 +519,7 @@ export function createMcpServer(dataDir: string): McpServer {
       _meta: { ui: { visibility: ['app'] } },
     },
     async (args) => {
+      await service.refreshTitles();
       const { rangeDays, conversationId, ...patch } = args ?? {};
       const result = service.saveSettings(patch, rangeDays ?? 7, conversationId);
       return {
@@ -502,6 +541,7 @@ export function createMcpServer(dataDir: string): McpServer {
       _meta: { ui: { visibility: ['app'] } },
     },
     async (args) => {
+      await service.refreshTitles(true);
       const result = service.rescanAll(args?.rangeDays ?? 7, args?.conversationId);
       return {
         content: [{ type: 'text', text: 'ok' }],
@@ -519,6 +559,7 @@ export function createMcpServer(dataDir: string): McpServer {
       _meta: { ui: { visibility: ['app'] } },
     },
     async () => {
+      await service.refreshTitles();
       const exported = service.exportJson();
       return {
         content: [{ type: 'text', text: 'ok' }],
