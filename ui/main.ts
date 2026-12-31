@@ -40,6 +40,7 @@ const ICONS = {
   sliders: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2.5" fill="var(--ae-bg)"/><circle cx="15" cy="17" r="2.5" fill="var(--ae-bg)"/></svg>`,
   download: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>`,
   chevron: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`,
+  arrowDown: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m6 13 6 6 6-6"/></svg>`,
 } as const;
 
 const state: {
@@ -53,6 +54,8 @@ const state: {
   showSettings: boolean;
   hideZeroTurns: boolean;
   searchQuery: string;
+  sortBy: 'updatedAt' | 'totalMin';
+  sortDir: 'desc' | 'asc';
   busy: boolean;
   toast: string;
   bootError: string;
@@ -68,6 +71,8 @@ const state: {
   showSettings: false,
   hideZeroTurns: true,
   searchQuery: '',
+  sortBy: 'updatedAt',
+  sortDir: 'desc',
   busy: false,
   toast: '',
   bootError: '',
@@ -144,11 +149,24 @@ function filteredConversations() {
   const all = sidebarConversations();
   const q = state.searchQuery.trim().toLowerCase();
   const zeroCount = all.filter((c) => c.turnCount === 0).length;
-  const items = all.filter((c) => {
-    if (state.hideZeroTurns && c.turnCount === 0) return false;
-    if (q && !c.title.toLowerCase().includes(q) && !c.id.toLowerCase().includes(q)) return false;
-    return true;
-  });
+  const dir = state.sortDir === 'asc' ? 1 : -1;
+  const items = all
+    .filter((c) => {
+      if (state.hideZeroTurns && c.turnCount === 0) return false;
+      if (q && !c.title.toLowerCase().includes(q) && !c.id.toLowerCase().includes(q)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (state.sortBy === 'totalMin') {
+        const diff = a.totalMin - b.totalMin;
+        if (Math.abs(diff) > 0.001) return diff * dir;
+      }
+      const ta = Date.parse(a.updatedAt);
+      const tb = Date.parse(b.updatedAt);
+      const va = Number.isFinite(ta) ? ta : 0;
+      const vb = Number.isFinite(tb) ? tb : 0;
+      return (va - vb) * dir;
+    });
   return { items, zeroCount };
 }
 
@@ -427,6 +445,16 @@ function updateSidebarListOnly(): void {
   if (countEl) countEl.textContent = `${items.length} 段`;
   const zeroEl = document.getElementById('hidden-zero-count');
   if (zeroEl) zeroEl.textContent = state.hideZeroTurns ? `已隐藏 ${zeroCount}` : `含 ${zeroCount} 条`;
+  document.querySelectorAll<HTMLButtonElement>('[data-sort-by]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.sortBy === state.sortBy));
+  });
+  const dirBtn = document.getElementById('btn-sort-dir');
+  if (dirBtn) {
+    const label = state.sortDir === 'desc' ? '当前倒序，点击切换为正序' : '当前正序，点击切换为倒序';
+    dirBtn.dataset.dir = state.sortDir;
+    dirBtn.title = label;
+    dirBtn.setAttribute('aria-label', label);
+  }
 }
 
 function renderSidebar(): string {
@@ -467,7 +495,13 @@ function renderSidebar(): string {
 
       <div class="sidebar-list-head">
         <span>对话列表</span>
-        <span style="font-weight:400">按最近更新</span>
+        <div class="sort-controls">
+          <div class="sort-pills" role="group" aria-label="对话排序方式">
+            <button class="sort-pill" type="button" data-sort-by="updatedAt" aria-pressed="${state.sortBy === 'updatedAt'}">时间</button>
+            <button class="sort-pill" type="button" data-sort-by="totalMin" aria-pressed="${state.sortBy === 'totalMin'}">工时</button>
+          </div>
+          <button class="sort-dir-btn" id="btn-sort-dir" type="button" data-dir="${state.sortDir}" title="${state.sortDir === 'desc' ? '当前倒序，点击切换为正序' : '当前正序，点击切换为倒序'}" aria-label="${state.sortDir === 'desc' ? '当前倒序，点击切换为正序' : '当前正序，点击切换为倒序'}">${ICONS.arrowDown}</button>
+        </div>
       </div>
       <div class="conv-list" id="conv-list">${buildConvListHtml(items)}</div>
     </aside>
@@ -864,6 +898,21 @@ function bindEvents(): void {
 
   document.getElementById('chk-hide-zero')?.addEventListener('change', (e) => {
     state.hideZeroTurns = (e.target as HTMLInputElement).checked;
+    updateSidebarListOnly();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-sort-by]').forEach((btn) => {
+    btn.onclick = () => {
+      const next = btn.dataset.sortBy as 'updatedAt' | 'totalMin';
+      if (state.sortBy !== next) {
+        state.sortBy = next;
+        updateSidebarListOnly();
+      }
+    };
+  });
+
+  document.getElementById('btn-sort-dir')?.addEventListener('click', () => {
+    state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
     updateSidebarListOnly();
   });
 
