@@ -63,16 +63,24 @@ export function atomicWriteFileSync(
   throw lastErr;
 }
 
+function cloneDefaultSettings(): PluginSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    customMultipliers: { ...DEFAULT_SETTINGS.customMultipliers },
+    dailyRates: { ...DEFAULT_SETTINGS.dailyRates },
+  };
+}
+
 export function loadSettings(dataDir: string): PluginSettings {
   const filePath = path.join(dataDir, SETTINGS_FILE);
   if (!fs.existsSync(filePath)) {
-    return { ...DEFAULT_SETTINGS, customMultipliers: { ...DEFAULT_SETTINGS.customMultipliers } };
+    return cloneDefaultSettings();
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<PluginSettings>;
     return normalizeSettings(parsed);
   } catch {
-    return { ...DEFAULT_SETTINGS, customMultipliers: { ...DEFAULT_SETTINGS.customMultipliers } };
+    return cloneDefaultSettings();
   }
 }
 
@@ -89,10 +97,22 @@ export function saveSettings(dataDir: string, settings: Partial<PluginSettings>)
       }
     }
   }
+  let mergedRates = current.dailyRates;
+  if (settings.dailyRates) {
+    mergedRates = { ...current.dailyRates };
+    for (const [key, value] of Object.entries(settings.dailyRates) as Array<
+      [keyof PluginSettings['dailyRates'], number | undefined]
+    >) {
+      if (value !== undefined) {
+        mergedRates[key] = value;
+      }
+    }
+  }
   const merged = normalizeSettings({
     ...current,
     ...settings,
     customMultipliers: mergedMultipliers,
+    dailyRates: mergedRates,
   });
   atomicWriteFileSync(path.join(dataDir, SETTINGS_FILE), JSON.stringify(merged, null, 2));
   return merged;

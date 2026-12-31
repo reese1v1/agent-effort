@@ -726,6 +726,130 @@ textarea:focus-visible {
   font-size: 11.5px;
 }
 
+.salary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 11px;
+  border-radius: var(--ae-radius-sm);
+  background: color-mix(in oklab, var(--ae-writing) 10%, var(--ae-bg));
+  border: 1px solid color-mix(in oklab, var(--ae-writing) 30%, var(--ae-border));
+}
+
+.salary-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.salary-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ae-text-sub);
+}
+
+.salary-value {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ae-writing);
+}
+
+.salary-range {
+  font-size: 11.5px;
+  color: var(--ae-text-sub);
+}
+
+.salary-rate-btn {
+  border: 1px solid color-mix(in oklab, var(--ae-writing) 32%, var(--ae-border));
+  background: color-mix(in oklab, var(--ae-bg) 80%, transparent);
+  color: var(--ae-text-sub);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.salary-rate-btn:hover {
+  border-color: var(--ae-writing);
+  color: var(--ae-text);
+}
+
+.rates-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ae-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rates-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ae-text-sub);
+}
+
+.rates-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+}
+
+.rate-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--ae-text-sub);
+}
+
+.rate-input-wrap {
+  display: flex;
+  align-items: center;
+  background: var(--ae-bg);
+  border: 1px solid var(--ae-border);
+  border-radius: 7px;
+  padding: 0 7px;
+  gap: 4px;
+}
+
+.rate-input-wrap:focus-within {
+  border-color: var(--ae-accent);
+  box-shadow: 0 0 0 2px var(--ae-accent-soft);
+}
+
+.rate-prefix {
+  color: var(--ae-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.rate-input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 5px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ae-text);
+  outline: none;
+}
+
+.rate-input:focus-visible {
+  outline: none;
+}
+
 .fun-banner {
   display: flex;
   align-items: center;

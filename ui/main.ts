@@ -113,6 +113,47 @@ function fmtShortDate(iso: string): string {
   return `${mm}-${dd}`;
 }
 
+const RMB_INT = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
+const RMB_DEC = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+function activeDailyRate(settings: PluginSettings | null = currentSettings()): number {
+  if (!settings) return 1000;
+  return settings.dailyRates?.[settings.activePreset] ?? 1000;
+}
+
+function fmtCost(minutes: number, dailyRate: number): string {
+  if (!Number.isFinite(minutes) || !Number.isFinite(dailyRate) || minutes <= 0 || dailyRate <= 0) {
+    return '¥0';
+  }
+  const amount = (minutes / 480) * dailyRate;
+  if (amount > 0 && amount < 10) {
+    return `¥${RMB_DEC.format(amount)}`;
+  }
+  return `¥${RMB_INT.format(Math.round(amount))}`;
+}
+
+function renderSalaryStrip(totalMin: number, minMin: number, maxMin: number): string {
+  const settings = currentSettings();
+  if (!settings || !settings.showSalaryEstimate) return '';
+  const rate = activeDailyRate(settings);
+  const preset = (state.dashboard?.presets ?? state.conversation?.presets ?? []).find(
+    (p) => p.id === settings.activePreset,
+  );
+  const tierLabel = preset ? preset.label : '当前档位';
+  return `
+    <div class="salary-strip">
+      <div class="salary-main">
+        <span class="salary-label">等价工资</span>
+        <span class="salary-value num">${fmtCost(totalMin, rate)}</span>
+        <span class="salary-range num">${fmtCost(minMin, rate)} – ${fmtCost(maxMin, rate)}</span>
+      </div>
+      <button class="salary-rate-btn num" type="button" data-open-rates="1" title="点击修改各级别日薪">
+        ${esc(tierLabel)} ¥${RMB_INT.format(rate)}/天 · 调整
+      </button>
+    </div>
+  `;
+}
+
 function applyTheme(theme: 'light' | 'dark'): void {
   applyDocumentTheme(theme);
   document.documentElement.dataset.theme = theme;
@@ -558,14 +599,37 @@ function renderSettingsPanel(): string {
     )
     .join('');
 
+  const presets = state.dashboard?.presets ?? state.conversation?.presets ?? [];
+  const rateInputs = presets
+    .map(
+      (p) => `
+      <label class="rate-field">
+        <span>${esc(p.emoji)} ${esc(p.label)}</span>
+        <div class="rate-input-wrap">
+          <span class="rate-prefix">¥</span>
+          <input class="rate-input num" type="number" min="0" max="100000" step="50" value="${settings.dailyRates[p.id]}" data-rate-preset="${esc(p.id)}" aria-label="${esc(p.label)}日薪" />
+        </div>
+      </label>
+    `,
+    )
+    .join('');
+
   return `
     <section class="panel settings-panel" aria-label="自定义倍率与偏好">
       <div class="section-title">
         <span>自定义倍率与偏好</span>
-        <button class="icon-btn" type="button" id="btn-reset-mult">重置为 1.0×</button>
+        <button class="icon-btn" type="button" id="btn-reset-mult">重置倍率 1.0×</button>
       </div>
       <div class="slider-grid">${sliders}</div>
+      <div class="rates-section">
+        <div class="rates-head">
+          <span>各级别工程师日薪（¥ / 人日，8小时）</span>
+          <button class="icon-btn" type="button" id="btn-reset-rates">恢复默认日薪</button>
+        </div>
+        <div class="rates-grid">${rateInputs}</div>
+      </div>
       <div class="toggle-row">
+        <label class="toggle-chip"><input type="checkbox" id="chk-salary" ${settings.showSalaryEstimate ? 'checked' : ''} /> <span>显示等价工资</span></label>
         <label class="toggle-chip"><input type="checkbox" id="chk-fun" ${settings.showFunComparisons ? 'checked' : ''} /> <span>趣味等值换算</span></label>
         <label class="toggle-chip"><input type="checkbox" id="chk-preview" ${settings.includePromptPreview ? 'checked' : ''} /> <span>显示问题预览（前40字）</span></label>
         <label class="toggle-chip"><input type="checkbox" id="chk-sub" ${settings.includeSubagentEffort ? 'checked' : ''} /> <span>计入子代理并发工时</span></label>
@@ -598,6 +662,8 @@ function renderRangePills(currentRange: 1 | 7 | 30 | 0): string {
 function renderGlobalView(): string {
   const d = state.dashboard;
   if (!d) return '<div class="loading">暂无全局数据</div>';
+  const rate = activeDailyRate(d.settings);
+  const showSalary = d.settings.showSalaryEstimate;
   const topMax = Math.max(...d.topConversations.map((c) => c.totalMin), 1);
   const topRows = d.topConversations
     .map((c, i) => {
@@ -609,7 +675,7 @@ function renderGlobalView(): string {
             <span class="rank-badge num ${i === 0 ? 'top1' : ''}">#${i + 1}</span>
             <div class="rank-title-wrap">
               <div class="rank-title">${esc(c.title)}</div>
-              <div class="rank-meta num">${c.turnCount} 轮 · AI ${fmtSec(c.aiDurationSec)} · ${c.speedupRatio}×</div>
+              <div class="rank-meta num">${c.turnCount} 轮 · AI ${fmtSec(c.aiDurationSec)} · ${c.speedupRatio}×${showSalary ? ` · ≈ ${fmtCost(c.totalMin, rate)}` : ''}</div>
             </div>
           </div>
           <div class="rank-val num">${fmtMin(c.totalMin)}</div>
@@ -646,6 +712,7 @@ function renderGlobalView(): string {
         </div>
         ${renderRangePills(d.rangeDays)}
       </div>
+      ${renderSalaryStrip(d.totals.totalMin, d.totals.minMin, d.totals.maxMin)}
       <div class="hero-meta">
         <span class="num">AI 实际耗时 ${fmtSec(d.totalAiDurationSec)}</span>
         <span class="badge-speed num">约 ${d.totals.speedupRatio}× 加速</span>
@@ -718,6 +785,8 @@ function renderConversationView(): string {
   }
 
   const dateStr = fmtShortDate(c.updatedAt);
+  const convRate = activeDailyRate(c.settings);
+  const showConvSalary = c.settings.showSalaryEstimate;
   const turnCards = c.turns
     .map(({ metrics: m, effort: e }) => {
       const open = state.expandedTurns.has(m.turnIndex);
@@ -741,6 +810,7 @@ function renderConversationView(): string {
               ? `<div class="turn-body">
                   <div class="turn-meta-line num">
                     <span>区间 ${fmtMin(e.minMin)} – ${fmtMin(e.maxMin)}</span>
+                    ${showConvSalary ? `<span>·</span><span>等价工资 ≈ ${fmtCost(e.totalMin, convRate)}</span>` : ''}
                     <span>·</span>
                     <span>约 ${e.speedupRatio}× 加速</span>
                     <span>·</span>
@@ -782,6 +852,7 @@ function renderConversationView(): string {
         <span class="hero-value num">${fmtMin(c.total.totalMin)}</span>
         <span class="hero-range num">${fmtMin(c.total.minMin)} – ${fmtMin(c.total.maxMin)}</span>
       </div>
+      ${renderSalaryStrip(c.total.totalMin, c.total.minMin, c.total.maxMin)}
       <div class="hero-meta">
         <span class="num">${c.turnCount} 轮</span>
         <span class="num">AI 耗时 ${fmtSec(c.aiDurationSec)}</span>
@@ -1010,6 +1081,39 @@ function bindEvents(): void {
     });
   });
 
+  document.querySelectorAll<HTMLButtonElement>('[data-open-rates]').forEach((btn) => {
+    btn.onclick = () => {
+      state.showSettings = true;
+      render();
+      const target = document.querySelector<HTMLInputElement>(
+        `[data-rate-preset="${currentSettings()?.activePreset ?? 'normal'}"]`,
+      );
+      target?.focus();
+    };
+  });
+
+  document.getElementById('btn-reset-rates')?.addEventListener('click', () => {
+    void saveSettingPatch({
+      dailyRates: { rookie: 400, normal: 1000, senior: 1800, god: 3200, custom: 1200 },
+    });
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-rate-preset]').forEach((input) => {
+    input.addEventListener('change', () => {
+      const s = currentSettings();
+      if (!s) return;
+      const presetKey = input.dataset.ratePreset as PresetId;
+      const raw = Number(input.value);
+      const val = Number.isFinite(raw) ? Math.round(Math.min(100000, Math.max(0, raw))) : s.dailyRates[presetKey];
+      void saveSettingPatch({
+        dailyRates: { ...s.dailyRates, [presetKey]: val },
+      });
+    });
+  });
+
+  document.getElementById('chk-salary')?.addEventListener('change', (e) => {
+    void saveSettingPatch({ showSalaryEstimate: (e.target as HTMLInputElement).checked });
+  });
   document.getElementById('chk-fun')?.addEventListener('change', (e) => {
     void saveSettingPatch({ showFunComparisons: (e.target as HTMLInputElement).checked });
   });

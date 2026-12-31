@@ -54,6 +54,14 @@ export const customMultipliersSchema = z.object({
   writing: z.number().finite().min(0.1).max(5),
 });
 
+export const dailyRatesSchema = z.object({
+  rookie: z.number().finite().min(0).max(100000).optional(),
+  normal: z.number().finite().min(0).max(100000).optional(),
+  senior: z.number().finite().min(0).max(100000).optional(),
+  god: z.number().finite().min(0).max(100000).optional(),
+  custom: z.number().finite().min(0).max(100000).optional(),
+});
+
 export function trimConversationForModel(
   conv: ConversationDetailPayload | null,
 ): ConversationDetailPayload | null {
@@ -510,6 +518,8 @@ export function createMcpServer(dataDir: string): McpServer {
       inputSchema: {
         activePreset: z.enum(['rookie', 'normal', 'senior', 'god', 'custom']).optional(),
         customMultipliers: customMultipliersSchema.optional(),
+        dailyRates: dailyRatesSchema.optional(),
+        showSalaryEstimate: z.boolean().optional(),
         showFunComparisons: z.boolean().optional(),
         includePromptPreview: z.boolean().optional(),
         includeSubagentEffort: z.boolean().optional(),
@@ -520,8 +530,15 @@ export function createMcpServer(dataDir: string): McpServer {
     },
     async (args) => {
       await service.refreshTitles();
-      const { rangeDays, conversationId, ...patch } = args ?? {};
-      const result = service.saveSettings(patch, rangeDays ?? 7, conversationId);
+      const { rangeDays, conversationId, dailyRates, ...patch } = args ?? {};
+      const result = service.saveSettings(
+        {
+          ...patch,
+          ...(dailyRates ? { dailyRates: dailyRates as PluginSettings['dailyRates'] } : {}),
+        },
+        rangeDays ?? 7,
+        conversationId,
+      );
       return {
         content: [{ type: 'text', text: 'ok' }],
         structuredContent: result,

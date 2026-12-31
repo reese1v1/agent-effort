@@ -528,9 +528,18 @@ var PRESETS = [
     multipliers: { coding: 1, reading: 1, debug: 1, writing: 1 }
   }
 ];
+var DEFAULT_DAILY_RATES = {
+  rookie: 400,
+  normal: 1e3,
+  senior: 1800,
+  god: 3200,
+  custom: 1200
+};
 var DEFAULT_SETTINGS = {
   activePreset: "normal",
   customMultipliers: { coding: 1, reading: 1, debug: 1, writing: 1 },
+  dailyRates: { ...DEFAULT_DAILY_RATES },
+  showSalaryEstimate: true,
   showFunComparisons: true,
   includePromptPreview: true,
   includeSubagentEffort: false
@@ -551,11 +560,28 @@ function normalizeMultipliers(input, fallback = DEFAULT_SETTINGS.customMultiplie
     writing: clampMultiplier(input?.writing ?? fallback.writing)
   };
 }
+function clampDailyRate(value, fallback = DEFAULT_DAILY_RATES.normal) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.round(Math.min(1e5, Math.max(0, value)));
+}
+function normalizeDailyRates(input) {
+  return {
+    rookie: clampDailyRate(input?.rookie ?? DEFAULT_DAILY_RATES.rookie, DEFAULT_DAILY_RATES.rookie),
+    normal: clampDailyRate(input?.normal ?? DEFAULT_DAILY_RATES.normal, DEFAULT_DAILY_RATES.normal),
+    senior: clampDailyRate(input?.senior ?? DEFAULT_DAILY_RATES.senior, DEFAULT_DAILY_RATES.senior),
+    god: clampDailyRate(input?.god ?? DEFAULT_DAILY_RATES.god, DEFAULT_DAILY_RATES.god),
+    custom: clampDailyRate(input?.custom ?? DEFAULT_DAILY_RATES.custom, DEFAULT_DAILY_RATES.custom)
+  };
+}
 function normalizeSettings(input) {
   const activePreset = input?.activePreset && VALID_PRESET_IDS.has(input.activePreset) ? input.activePreset : DEFAULT_SETTINGS.activePreset;
   return {
     activePreset,
     customMultipliers: normalizeMultipliers(input?.customMultipliers),
+    dailyRates: normalizeDailyRates(input?.dailyRates),
+    showSalaryEstimate: typeof input?.showSalaryEstimate === "boolean" ? input.showSalaryEstimate : DEFAULT_SETTINGS.showSalaryEstimate,
     showFunComparisons: typeof input?.showFunComparisons === "boolean" ? input.showFunComparisons : DEFAULT_SETTINGS.showFunComparisons,
     includePromptPreview: typeof input?.includePromptPreview === "boolean" ? input.includePromptPreview : DEFAULT_SETTINGS.includePromptPreview,
     includeSubagentEffort: typeof input?.includeSubagentEffort === "boolean" ? input.includeSubagentEffort : DEFAULT_SETTINGS.includeSubagentEffort
@@ -603,16 +629,23 @@ function atomicWriteFileSync(targetPath, content, options) {
   }
   throw lastErr;
 }
+function cloneDefaultSettings() {
+  return {
+    ...DEFAULT_SETTINGS,
+    customMultipliers: { ...DEFAULT_SETTINGS.customMultipliers },
+    dailyRates: { ...DEFAULT_SETTINGS.dailyRates }
+  };
+}
 function loadSettings(dataDir) {
   const filePath = import_node_path2.default.join(dataDir, SETTINGS_FILE);
   if (!import_node_fs2.default.existsSync(filePath)) {
-    return { ...DEFAULT_SETTINGS, customMultipliers: { ...DEFAULT_SETTINGS.customMultipliers } };
+    return cloneDefaultSettings();
   }
   try {
     const parsed = JSON.parse(import_node_fs2.default.readFileSync(filePath, "utf8"));
     return normalizeSettings(parsed);
   } catch {
-    return { ...DEFAULT_SETTINGS, customMultipliers: { ...DEFAULT_SETTINGS.customMultipliers } };
+    return cloneDefaultSettings();
   }
 }
 function loadStore(dataDir) {

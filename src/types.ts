@@ -64,6 +64,8 @@ export interface ConversationRecord {
 export interface PluginSettings {
   activePreset: PresetId;
   customMultipliers: DimensionMultipliers;
+  dailyRates: Record<PresetId, number>;
+  showSalaryEstimate: boolean;
   showFunComparisons: boolean;
   includePromptPreview: boolean;
   includeSubagentEffort: boolean;

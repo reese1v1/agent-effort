@@ -38,9 +38,19 @@ export const PRESETS: readonly PresetDefinition[] = [
   },
 ] as const;
 
+export const DEFAULT_DAILY_RATES: Record<PresetId, number> = {
+  rookie: 400,
+  normal: 1000,
+  senior: 1800,
+  god: 3200,
+  custom: 1200,
+};
+
 export const DEFAULT_SETTINGS: PluginSettings = {
   activePreset: 'normal',
   customMultipliers: { coding: 1.0, reading: 1.0, debug: 1.0, writing: 1.0 },
+  dailyRates: { ...DEFAULT_DAILY_RATES },
+  showSalaryEstimate: true,
   showFunComparisons: true,
   includePromptPreview: true,
   includeSubagentEffort: false,
@@ -68,6 +78,25 @@ export function normalizeMultipliers(
   };
 }
 
+export function clampDailyRate(value: number, fallback = DEFAULT_DAILY_RATES.normal): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.round(Math.min(100000, Math.max(0, value)));
+}
+
+export function normalizeDailyRates(
+  input?: Partial<Record<PresetId, number>>,
+): Record<PresetId, number> {
+  return {
+    rookie: clampDailyRate(input?.rookie ?? DEFAULT_DAILY_RATES.rookie, DEFAULT_DAILY_RATES.rookie),
+    normal: clampDailyRate(input?.normal ?? DEFAULT_DAILY_RATES.normal, DEFAULT_DAILY_RATES.normal),
+    senior: clampDailyRate(input?.senior ?? DEFAULT_DAILY_RATES.senior, DEFAULT_DAILY_RATES.senior),
+    god: clampDailyRate(input?.god ?? DEFAULT_DAILY_RATES.god, DEFAULT_DAILY_RATES.god),
+    custom: clampDailyRate(input?.custom ?? DEFAULT_DAILY_RATES.custom, DEFAULT_DAILY_RATES.custom),
+  };
+}
+
 export function normalizeSettings(input?: Partial<PluginSettings>): PluginSettings {
   const activePreset =
     input?.activePreset && VALID_PRESET_IDS.has(input.activePreset)
@@ -77,6 +106,11 @@ export function normalizeSettings(input?: Partial<PluginSettings>): PluginSettin
   return {
     activePreset,
     customMultipliers: normalizeMultipliers(input?.customMultipliers),
+    dailyRates: normalizeDailyRates(input?.dailyRates),
+    showSalaryEstimate:
+      typeof input?.showSalaryEstimate === 'boolean'
+        ? input.showSalaryEstimate
+        : DEFAULT_SETTINGS.showSalaryEstimate,
     showFunComparisons:
       typeof input?.showFunComparisons === 'boolean'
         ? input.showFunComparisons

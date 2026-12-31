@@ -109,6 +109,22 @@ test('saveSettings ignores explicit undefined keys inside customMultipliers', ()
   }
 });
 
+test('saveSettings merges partial dailyRates and ignores undefined keys', () => {
+  const dataDir = makeTempDir();
+  try {
+    saveSettings(dataDir, { dailyRates: { normal: 1500, senior: 2400 } as typeof DEFAULT_SETTINGS.dailyRates });
+    const updated = saveSettings(dataDir, {
+      dailyRates: { normal: undefined, god: 5000 } as unknown as typeof DEFAULT_SETTINGS.dailyRates,
+    });
+    assert.equal(updated.dailyRates.normal, 1500);
+    assert.equal(updated.dailyRates.senior, 2400);
+    assert.equal(updated.dailyRates.god, 5000);
+    assert.equal(updated.dailyRates.rookie, DEFAULT_SETTINGS.dailyRates.rookie);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('loadStore rejects array conversations in stats.json', () => {
   const dataDir = makeTempDir();
   try {

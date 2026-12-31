@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PRESETS,
+  DEFAULT_DAILY_RATES,
   DEFAULT_SETTINGS,
   clampMultiplier,
+  clampDailyRate,
   resolveMultipliers,
   normalizeSettings,
 } from '../src/presets.ts';
@@ -34,6 +36,8 @@ test('normalizeSettings falls back to defaults on invalid preset and preserves c
   assert.deepEqual(DEFAULT_SETTINGS, {
     activePreset: 'normal',
     customMultipliers: { coding: 1.0, reading: 1.0, debug: 1.0, writing: 1.0 },
+    dailyRates: { ...DEFAULT_DAILY_RATES },
+    showSalaryEstimate: true,
     showFunComparisons: true,
     includePromptPreview: true,
     includeSubagentEffort: false,
@@ -41,9 +45,15 @@ test('normalizeSettings falls back to defaults on invalid preset and preserves c
 
   const invalid = normalizeSettings({ activePreset: 'wizard' as never });
   assert.equal(invalid.activePreset, 'normal');
+  assert.equal(invalid.showSalaryEstimate, true);
   assert.equal(invalid.showFunComparisons, true);
   assert.equal(invalid.includePromptPreview, true);
   assert.equal(invalid.includeSubagentEffort, false);
+
+  assert.equal(clampDailyRate(-100), 0);
+  assert.equal(clampDailyRate(999999), 100000);
+  assert.equal(clampDailyRate(Number.NaN), DEFAULT_DAILY_RATES.normal);
+  assert.equal(clampDailyRate(1234.6), 1235);
 
   const custom = normalizeSettings({
     activePreset: 'custom',
