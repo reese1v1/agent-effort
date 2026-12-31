@@ -792,6 +792,8 @@ function renderExportDialog(): string {
   `;
 }
 
+let lastRenderedViewKey = '';
+
 function render(): void {
   const root = document.getElementById('app');
   if (!root) return;
@@ -811,6 +813,12 @@ function render(): void {
     return;
   }
 
+  const prevConvScroll = document.getElementById('conv-list')?.scrollTop ?? 0;
+  const prevDetailScroll = document.querySelector<HTMLElement>('.detail')?.scrollTop ?? 0;
+  const viewKey = state.view === 'global' ? 'global' : `conv:${state.conversation?.id ?? ''}`;
+  const sameView = viewKey === lastRenderedViewKey;
+  lastRenderedViewKey = viewKey;
+
   const paneClass = state.mobilePane === 'list' ? 'mobile-show-list' : 'mobile-show-detail';
   root.innerHTML = `
     <div class="workspace ${paneClass}">
@@ -822,6 +830,15 @@ function render(): void {
     </div>
     ${renderExportDialog()}
   `;
+
+  const nextConvList = document.getElementById('conv-list');
+  if (nextConvList && prevConvScroll > 0) {
+    nextConvList.scrollTop = prevConvScroll;
+  }
+  const nextDetail = document.querySelector<HTMLElement>('.detail');
+  if (nextDetail) {
+    nextDetail.scrollTop = sameView ? prevDetailScroll : 0;
+  }
 
   bindEvents();
 }
