@@ -136,5 +136,11 @@ export interface ConversationDetailPayload {
   }>;
   settings: PluginSettings;
   presets: readonly PresetDefinition[];
-  availableConversations: Array<{ id: string; title: string; updatedAt: string; turnCount: number }>;
+  availableConversations: Array<{
+    id: string;
+    title: string;
+    updatedAt: string;
+    turnCount: number;
+    totalMin: number;
+  }>;
 }

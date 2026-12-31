@@ -54,7 +54,14 @@ export function trimConversationForModel(
   return {
     ...conv,
     turns: conv.turns.slice(0, MAX_MODEL_TURNS),
-    availableConversations: conv.availableConversations.slice(0, MAX_MODEL_CONVERSATIONS),
+    availableConversations: [...conv.availableConversations]
+      .sort((a, b) => {
+        const aHas = a.turnCount > 0 ? 1 : 0;
+        const bHas = b.turnCount > 0 ? 1 : 0;
+        if (aHas !== bHas) return bHas - aHas;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      })
+      .slice(0, MAX_MODEL_CONVERSATIONS),
   };
 }
 
@@ -189,7 +196,9 @@ export function createEffortService(
     if (conversationId && !store.conversations[conversationId]) {
       return null;
     }
-    const target = conversationId ? store.conversations[conversationId] : all[0];
+    const target = conversationId
+      ? store.conversations[conversationId]
+      : all.find((c) => c.turns.length > 0) ?? all[0];
     const est = estimateConversation(target, settings);
 
     return {
@@ -210,6 +219,7 @@ export function createEffortService(
         title: c.title,
         updatedAt: c.updatedAt,
         turnCount: c.turns.length,
+        totalMin: estimateConversation(c, settings).total.totalMin,
       })),
     };
   };

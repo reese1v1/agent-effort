@@ -24,8 +24,18 @@ interface ToolInputHint {
   rangeDays?: 1 | 7 | 30 | 0;
 }
 
+const RANGES: Array<{ id: 1 | 7 | 30 | 0; label: string }> = [
+  { id: 1, label: '24h' },
+  { id: 7, label: '7天' },
+  { id: 30, label: '30天' },
+  { id: 0, label: '全部' },
+];
+
 const ICONS = {
   clock: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
+  grid: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>`,
+  search: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`,
+  back: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>`,
   refresh: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`,
   sliders: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2.5" fill="var(--ae-bg)"/><circle cx="15" cy="17" r="2.5" fill="var(--ae-bg)"/></svg>`,
   download: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>`,
@@ -34,24 +44,30 @@ const ICONS = {
 
 const state: {
   view: 'conversation' | 'global';
+  mobilePane: 'list' | 'detail';
   rangeDays: 1 | 7 | 30 | 0;
   dashboard: DashboardPayload | null;
   conversation: ConversationDetailPayload | null;
   missingConversationId: string | null;
   expandedTurns: Set<number>;
   showSettings: boolean;
+  hideZeroTurns: boolean;
+  searchQuery: string;
   busy: boolean;
   toast: string;
   bootError: string;
   exportModalJson: string | null;
 } = {
   view: 'global',
+  mobilePane: 'detail',
   rangeDays: 7,
   dashboard: null,
   conversation: null,
   missingConversationId: null,
   expandedTurns: new Set(),
   showSettings: false,
+  hideZeroTurns: true,
+  searchQuery: '',
   busy: false,
   toast: '',
   bootError: '',
@@ -76,8 +92,64 @@ function fmtSec(sec: number): string {
   return `${m}m ${s}s`;
 }
 
+function fmtShort(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes <= 0) return '0m';
+  if (minutes < 60) return `${Math.round(minutes)}m`;
+  if (minutes < 480) return `${(minutes / 60).toFixed(1)}h`;
+  return `${(minutes / 480).toFixed(1)}d`;
+}
+
+function fmtShortDate(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${mm}-${dd}`;
+}
+
+function applyTheme(theme: 'light' | 'dark'): void {
+  applyDocumentTheme(theme);
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.style.colorScheme = theme;
+}
+
 function currentSettings(): PluginSettings | null {
   return state.dashboard?.settings ?? state.conversation?.settings ?? null;
+}
+
+function sidebarConversations(): Array<{
+  id: string;
+  title: string;
+  updatedAt: string;
+  turnCount: number;
+  totalMin: number;
+}> {
+  if (state.conversation?.availableConversations?.length) {
+    return state.conversation.availableConversations;
+  }
+  if (state.dashboard?.conversations?.length) {
+    return state.dashboard.conversations.map((c) => ({
+      id: c.id,
+      title: c.title,
+      updatedAt: c.updatedAt,
+      turnCount: c.turnCount,
+      totalMin: c.totalMin,
+    }));
+  }
+  return [];
+}
+
+function filteredConversations() {
+  const all = sidebarConversations();
+  const q = state.searchQuery.trim().toLowerCase();
+  const zeroCount = all.filter((c) => c.turnCount === 0).length;
+  const items = all.filter((c) => {
+    if (state.hideZeroTurns && c.turnCount === 0) return false;
+    if (q && !c.title.toLowerCase().includes(q) && !c.id.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  return { items, zeroCount };
 }
 
 function syncToastDom(): void {
@@ -135,7 +207,10 @@ function applyToolPayload(
   const applyDash = opts?.applyDashboard ?? true;
   const applyConv = opts?.applyConversation ?? true;
 
-  if (payload.view) state.view = payload.view;
+  if (payload.view) {
+    state.view = payload.view;
+    state.mobilePane = 'detail';
+  }
   if (applyDash && payload.dashboard) {
     state.dashboard = payload.dashboard;
     state.rangeDays = payload.dashboard.rangeDays;
@@ -267,9 +342,6 @@ async function switchRange(rangeDays: 1 | 7 | 30 | 0): Promise<void> {
     state.dashboard = data.dashboard;
     state.rangeDays = data.dashboard.rangeDays;
     requestRender();
-  } else {
-    const sel = document.getElementById('range-select') as HTMLSelectElement | null;
-    if (sel) sel.value = String(state.rangeDays);
   }
 }
 
@@ -312,6 +384,94 @@ async function exportStats(): Promise<void> {
     requestRender();
     notify('已尝试下载，如未触发请在弹窗中手动复制');
   }
+}
+
+function buildConvListHtml(items: ReturnType<typeof sidebarConversations>): string {
+  if (items.length === 0) {
+    return '<div class="empty-state">没有匹配的对话</div>';
+  }
+  return items
+    .map((c) => {
+      const active = state.view === 'conversation' && state.conversation?.id === c.id;
+      const dateStr = fmtShortDate(c.updatedAt);
+      return `
+        <button class="conv-item ${active ? 'active' : ''} ${c.turnCount === 0 ? 'is-zero' : ''}" type="button" data-open-conv="${esc(c.id)}">
+          <div class="conv-item-top">
+            <span class="conv-item-title">${esc(c.title)}</span>
+            <span class="conv-item-hours num">${fmtShort(c.totalMin)}</span>
+          </div>
+          <div class="conv-item-meta num">
+            <span>${c.turnCount} 轮</span>
+            ${dateStr ? `<span>·</span><span>${esc(dateStr)}</span>` : ''}
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function bindConvListItems(): void {
+  document.querySelectorAll<HTMLButtonElement>('#conv-list [data-open-conv]').forEach((btn) => {
+    btn.onclick = () => void openConversation(btn.dataset.openConv!);
+  });
+}
+
+function updateSidebarListOnly(): void {
+  const { items, zeroCount } = filteredConversations();
+  const listEl = document.getElementById('conv-list');
+  if (listEl) {
+    listEl.innerHTML = buildConvListHtml(items);
+    bindConvListItems();
+  }
+  const countEl = document.getElementById('sidebar-count');
+  if (countEl) countEl.textContent = `${items.length} 段`;
+  const zeroEl = document.getElementById('hidden-zero-count');
+  if (zeroEl) zeroEl.textContent = state.hideZeroTurns ? `已隐藏 ${zeroCount}` : `含 ${zeroCount} 条`;
+}
+
+function renderSidebar(): string {
+  const { items, zeroCount } = filteredConversations();
+  const globalBadge = state.dashboard ? fmtShort(state.dashboard.totals.totalMin) : '';
+  return `
+    <aside class="sidebar" aria-label="对话导航栏">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand">
+            <span class="brand-mark">${ICONS.clock}</span>
+            <div>
+              <div class="brand-name">Agent Effort</div>
+              <div class="brand-sub">AI 工时量化仪</div>
+            </div>
+          </div>
+          <span class="section-sub num" id="sidebar-count">${items.length} 段</span>
+        </div>
+
+        <button class="nav-global-btn ${state.view === 'global' ? 'active' : ''}" id="btn-nav-global" type="button">
+          <span class="nav-global-left">${ICONS.grid}<span>全局总览</span></span>
+          <span class="nav-global-badge num">${esc(globalBadge)}</span>
+        </button>
+
+        <div class="search-wrap">
+          <span class="search-icon">${ICONS.search}</span>
+          <input class="search-input" id="search-input" type="search" placeholder="搜索对话…" value="${esc(state.searchQuery)}" aria-label="搜索对话" />
+        </div>
+
+        <div class="filter-row">
+          <label class="filter-toggle">
+            <input type="checkbox" id="chk-hide-zero" ${state.hideZeroTurns ? 'checked' : ''} />
+            <span>隐藏 0 轮内部会话</span>
+          </label>
+          <span class="filter-count num" id="hidden-zero-count">${state.hideZeroTurns ? `已隐藏 ${zeroCount}` : `含 ${zeroCount} 条`}</span>
+        </div>
+      </div>
+
+      <div class="sidebar-list-head">
+        <span>对话列表</span>
+        <span style="font-weight:400">按最近更新</span>
+      </div>
+      <div class="conv-list" id="conv-list">${buildConvListHtml(items)}</div>
+    </aside>
+  `;
 }
 
 function renderPresetBar(): string {
@@ -380,6 +540,27 @@ function renderSettingsPanel(): string {
   `;
 }
 
+function renderActionButtons(): string {
+  return `
+    <div class="detail-actions">
+      <button class="icon-btn square" id="btn-refresh" type="button" title="重新扫描本地对话" aria-label="重新扫描本地对话" ${state.busy ? 'disabled' : ''}>${ICONS.refresh}</button>
+      <button class="icon-btn square ${state.showSettings ? 'active' : ''}" id="btn-settings" type="button" title="自定义参数" aria-label="自定义参数" aria-expanded="${state.showSettings}">${ICONS.sliders}</button>
+      <button class="icon-btn square" id="btn-export" type="button" title="导出脱敏 JSON" aria-label="导出脱敏 JSON">${ICONS.download}</button>
+    </div>
+  `;
+}
+
+function renderRangePills(currentRange: 1 | 7 | 30 | 0): string {
+  return `
+    <div class="range-pills" role="group" aria-label="时间范围">
+      ${RANGES.map(
+        (r) =>
+          `<button class="range-pill" type="button" data-range="${r.id}" aria-pressed="${r.id === currentRange}">${r.label}</button>`,
+      ).join('')}
+    </div>
+  `;
+}
+
 function renderGlobalView(): string {
   const d = state.dashboard;
   if (!d) return '<div class="loading">暂无全局数据</div>';
@@ -408,6 +589,18 @@ function renderGlobalView(): string {
     .join('');
 
   return `
+    <div class="detail-header">
+      <div class="detail-title-group">
+        <button class="icon-btn mobile-back-btn" id="btn-mobile-back" type="button">${ICONS.back}<span>对话列表</span></button>
+        <div class="detail-eyebrow">跨对话汇总 · 点击左侧或榜单下钻</div>
+        <h1 class="detail-title">全局工作量总览</h1>
+      </div>
+      ${renderActionButtons()}
+    </div>
+
+    ${renderPresetBar()}
+    ${renderSettingsPanel()}
+
     <section class="panel hero">
       <div class="hero-top">
         <div>
@@ -417,22 +610,17 @@ function renderGlobalView(): string {
             <span class="hero-range num">${fmtMin(d.totals.minMin)} – ${fmtMin(d.totals.maxMin)}</span>
           </div>
         </div>
-        <select class="select-ctrl" id="range-select" aria-label="时间范围">
-          <option value="1" ${d.rangeDays === 1 ? 'selected' : ''}>近 24 小时</option>
-          <option value="7" ${d.rangeDays === 7 ? 'selected' : ''}>近 7 天</option>
-          <option value="30" ${d.rangeDays === 30 ? 'selected' : ''}>近 30 天</option>
-          <option value="0" ${d.rangeDays === 0 ? 'selected' : ''}>全部历史</option>
-        </select>
+        ${renderRangePills(d.rangeDays)}
       </div>
       <div class="hero-meta">
-        <span class="meta-pill num">AI 实际耗时 ${fmtSec(d.totalAiDurationSec)}</span>
+        <span class="num">AI 实际耗时 ${fmtSec(d.totalAiDurationSec)}</span>
         <span class="badge-speed num">约 ${d.totals.speedupRatio}× 加速</span>
       </div>
-      ${d.funComparison ? `<div class="fun-banner"><span class="fun-icon" aria-hidden="true">☕</span><span>${esc(d.funComparison)}</span></div>` : ''}
+      ${d.funComparison ? `<div class="fun-banner"><span aria-hidden="true">☕</span><span>${esc(d.funComparison)}</span></div>` : ''}
     </section>
 
     <div class="kpi-grid">
-      <div class="kpi-card"><div class="kpi-title">对话总数</div><div class="kpi-num num">${d.conversationCount}</div></div>
+      <div class="kpi-card"><div class="kpi-title">有效对话</div><div class="kpi-num num">${d.conversationCount}</div></div>
       <div class="kpi-card"><div class="kpi-title">累计轮次</div><div class="kpi-num num">${d.turnCount}</div></div>
       <div class="kpi-card"><div class="kpi-title">编码占比</div><div class="kpi-num num">${d.totals.totalMin > 0 ? Math.round((d.totals.codingMin / d.totals.totalMin) * 100) : 0}%</div></div>
       <div class="kpi-card"><div class="kpi-title">平均单轮</div><div class="kpi-num num">${d.turnCount > 0 ? fmtMin(d.totals.totalMin / d.turnCount) : '—'}</div></div>
@@ -467,6 +655,13 @@ function renderConversationView(): string {
   if (!c) {
     if (state.missingConversationId) {
       return `
+        <div class="detail-header">
+          <div class="detail-title-group">
+            <button class="icon-btn mobile-back-btn" id="btn-mobile-back" type="button">${ICONS.back}<span>对话列表</span></button>
+            <h1 class="detail-title">未找到对话</h1>
+          </div>
+          ${renderActionButtons()}
+        </div>
         <div class="panel empty-state">
           <div>未找到对话 <code>${esc(state.missingConversationId)}</code>（可能已被移除或尚未生成日志）。</div>
           <div style="margin-top:12px;display:flex;justify-content:center;gap:8px">
@@ -476,16 +671,19 @@ function renderConversationView(): string {
         </div>
       `;
     }
-    return '<div class="panel empty-state">还没有发现任何对话记录，点击右上角刷新图标试试。</div>';
+    return `
+      <div class="detail-header">
+        <div class="detail-title-group">
+          <button class="icon-btn mobile-back-btn" id="btn-mobile-back" type="button">${ICONS.back}<span>对话列表</span></button>
+          <h1 class="detail-title">暂无对话记录</h1>
+        </div>
+        ${renderActionButtons()}
+      </div>
+      <div class="panel empty-state">还没有发现任何对话记录，点击右上角刷新图标试试。</div>
+    `;
   }
 
-  const options = c.availableConversations
-    .map(
-      (item) =>
-        `<option value="${esc(item.id)}" ${item.id === c.id ? 'selected' : ''}>${esc(item.title)} (${item.turnCount}轮)</option>`,
-    )
-    .join('');
-
+  const dateStr = fmtShortDate(c.updatedAt);
   const turnCards = c.turns
     .map(({ metrics: m, effort: e }) => {
       const open = state.expandedTurns.has(m.turnIndex);
@@ -530,9 +728,19 @@ function renderConversationView(): string {
     .join('');
 
   return `
-    <div class="conv-select-row">
-      <select class="select-ctrl conv-select" id="conv-select" aria-label="选择对话">${options}</select>
+    <div class="detail-header">
+      <div class="detail-title-group">
+        <button class="icon-btn mobile-back-btn" id="btn-mobile-back" type="button">${ICONS.back}<span>对话列表</span></button>
+        <div class="detail-eyebrow num">
+          <span>当前选中对话</span><span>·</span><span>${c.turnCount} 轮</span>${dateStr ? `<span>·</span><span>${esc(dateStr)}</span>` : ''}
+        </div>
+        <h1 class="detail-title">${esc(c.title)}</h1>
+      </div>
+      ${renderActionButtons()}
     </div>
+
+    ${renderPresetBar()}
+    ${renderSettingsPanel()}
 
     <section class="panel hero">
       <div class="hero-label">本段对话累计等价工时</div>
@@ -541,12 +749,12 @@ function renderConversationView(): string {
         <span class="hero-range num">${fmtMin(c.total.minMin)} – ${fmtMin(c.total.maxMin)}</span>
       </div>
       <div class="hero-meta">
-        <span class="meta-pill num">${c.turnCount} 轮</span>
-        <span class="meta-pill num">AI 耗时 ${fmtSec(c.aiDurationSec)}</span>
+        <span class="num">${c.turnCount} 轮</span>
+        <span class="num">AI 耗时 ${fmtSec(c.aiDurationSec)}</span>
         <span class="badge-speed num">约 ${c.total.speedupRatio}× 加速</span>
       </div>
-      ${c.funComparison ? `<div class="fun-banner"><span class="fun-icon" aria-hidden="true">☕</span><span>${esc(c.funComparison)}</span></div>` : ''}
-      <div style="margin-top:4px">${renderShareBar(c.total)}</div>
+      ${c.funComparison ? `<div class="fun-banner"><span aria-hidden="true">☕</span><span>${esc(c.funComparison)}</span></div>` : ''}
+      ${c.turnCount > 0 ? `<div style="margin-top:4px">${renderShareBar(c.total)}</div>` : '<div class="detail-eyebrow">此会话为内部子任务/Worker 记录，无直接用户提问轮次。</div>'}
     </section>
 
     <section class="panel">
@@ -554,7 +762,7 @@ function renderConversationView(): string {
         <span>逐轮明细（最新在顶）</span>
         <span class="section-sub num">${c.turns.length < c.turnCount ? `已加载最近 ${c.turns.length} / ${c.turnCount} 轮` : `${c.turnCount} 轮`}</span>
       </div>
-      <div class="list">${turnCards || '<div class="empty-state">暂无轮次</div>'}</div>
+      <div class="list">${turnCards || '<div class="empty-state">暂无用户轮次明细</div>'}</div>
       ${
         c.turns.length < c.turnCount
           ? `<div style="margin-top:10px;text-align:center"><button class="icon-btn" type="button" id="btn-load-full-conv" data-conv-id="${esc(c.id)}">加载全部 ${c.turnCount} 轮明细</button></div>`
@@ -603,32 +811,15 @@ function render(): void {
     return;
   }
 
+  const paneClass = state.mobilePane === 'list' ? 'mobile-show-list' : 'mobile-show-detail';
   root.innerHTML = `
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark">${ICONS.clock}</span>
-        <div>
-          <div class="brand-name">Agent Effort</div>
-          <div class="brand-sub">AI 工作量 · 人类工时估算</div>
-        </div>
-      </div>
-      <div class="topbar-actions">
-        <div class="tabs" role="tablist" aria-label="视图切换">
-          <button class="tab-btn" role="tab" aria-selected="${state.view === 'conversation'}" data-view="conversation" type="button">当前对话</button>
-          <button class="tab-btn" role="tab" aria-selected="${state.view === 'global'}" data-view="global" type="button">全局总览</button>
-        </div>
-        <div class="icon-group">
-          <button class="icon-btn square" id="btn-refresh" type="button" title="重新扫描本地对话" aria-label="重新扫描本地对话" ${state.busy ? 'disabled' : ''}>${ICONS.refresh}</button>
-          <button class="icon-btn square ${state.showSettings ? 'active' : ''}" id="btn-settings" type="button" title="自定义参数" aria-label="自定义参数" aria-expanded="${state.showSettings}">${ICONS.sliders}</button>
-          <button class="icon-btn square" id="btn-export" type="button" title="导出脱敏 JSON" aria-label="导出脱敏 JSON">${ICONS.download}</button>
-        </div>
-      </div>
-    </header>
-
-    ${renderPresetBar()}
-    ${renderSettingsPanel()}
-    ${state.view === 'conversation' ? renderConversationView() : renderGlobalView()}
-    <div class="disclaimer">提示：工时基于可观测工程行为估算，仅供直观感受 Agent 产出，不计入原始 Input / Cache Token。</div>
+    <div class="workspace ${paneClass}">
+      ${renderSidebar()}
+      <main class="detail">
+        ${state.view === 'conversation' ? renderConversationView() : renderGlobalView()}
+        <div class="disclaimer">提示：工时基于可观测工程行为估算，仅供直观感受 Agent 产出，不计入原始 Input / Cache Token。</div>
+      </main>
+    </div>
     ${renderExportDialog()}
   `;
 
@@ -636,23 +827,38 @@ function render(): void {
 }
 
 function bindEvents(): void {
-  document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((btn) => {
-    btn.onclick = () => {
-      const v = btn.dataset.view as 'conversation' | 'global';
-      if (v === 'conversation' && !state.conversation) {
-        void openConversation();
-      } else {
-        state.view = v;
-        render();
-      }
-    };
+  bindConvListItems();
+
+  document.getElementById('btn-nav-global')?.addEventListener('click', () => {
+    state.view = 'global';
+    state.mobilePane = 'detail';
+    render();
+  });
+
+  document.getElementById('btn-mobile-back')?.addEventListener('click', () => {
+    state.mobilePane = 'list';
+    render();
+  });
+
+  document.getElementById('search-input')?.addEventListener('input', (e) => {
+    state.searchQuery = (e.target as HTMLInputElement).value;
+    updateSidebarListOnly();
+  });
+
+  document.getElementById('chk-hide-zero')?.addEventListener('change', (e) => {
+    state.hideZeroTurns = (e.target as HTMLInputElement).checked;
+    updateSidebarListOnly();
   });
 
   document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
     btn.onclick = () => void selectPreset(btn.dataset.preset as PresetId);
   });
 
-  document.querySelectorAll<HTMLButtonElement>('[data-open-conv]').forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>('[data-range]').forEach((btn) => {
+    btn.onclick = () => void switchRange(Number(btn.dataset.range) as 1 | 7 | 30 | 0);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('.detail [data-open-conv]').forEach((btn) => {
     btn.onclick = () => void openConversation(btn.dataset.openConv!);
   });
 
@@ -661,6 +867,7 @@ function bindEvents(): void {
   });
   document.getElementById('btn-go-global')?.addEventListener('click', () => {
     state.view = 'global';
+    state.mobilePane = 'detail';
     render();
   });
   document.getElementById('btn-load-full-conv')?.addEventListener('click', (e) => {
@@ -696,7 +903,6 @@ function bindEvents(): void {
       }
     };
     dialog.addEventListener('close', clearModal, { once: true });
-    // Mandatory fallback for browsers without <dialog closedby="any"> support
     if (!('closedBy' in HTMLDialogElement.prototype)) {
       dialog.addEventListener('click', (event) => {
         if (event.target !== dialog) return;
@@ -729,16 +935,6 @@ function bindEvents(): void {
       ta.select();
     }
   }
-
-  document.getElementById('range-select')?.addEventListener('change', (e) => {
-    const val = Number((e.target as HTMLSelectElement).value) as 1 | 7 | 30 | 0;
-    void switchRange(val);
-  });
-
-  document.getElementById('conv-select')?.addEventListener('change', (e) => {
-    const id = (e.target as HTMLSelectElement).value;
-    void openConversation(id);
-  });
 
   document.getElementById('btn-reset-mult')?.addEventListener('click', () => {
     pendingMultipliers = null;
@@ -830,7 +1026,7 @@ app.ontoolresult = (result) => {
 };
 
 app.onhostcontextchanged = (ctx) => {
-  if (ctx.theme) applyDocumentTheme(ctx.theme);
+  if (ctx.theme) applyTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 };
 
@@ -838,7 +1034,7 @@ async function boot(): Promise<void> {
   try {
     await app.connect();
     const ctx = app.getHostContext();
-    if (ctx?.theme) applyDocumentTheme(ctx.theme);
+    if (ctx?.theme) applyTheme(ctx.theme);
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 
     if (!gotToolResult && !state.dashboard) {

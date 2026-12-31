@@ -173,12 +173,22 @@ test('trimConversationForModel caps turns at 50 and availableConversations at 10
       metrics: { ...conv.turns[0].metrics, turnIndex: 74 - i },
       effort: conv.turns[0].effort,
     })),
-    availableConversations: Array.from({ length: 120 }, (_, i) => ({
-      id: `c-${i}`,
-      title: `T${i}`,
-      updatedAt: '2026-12-31T06:00:00Z',
-      turnCount: 1,
-    })),
+    availableConversations: [
+      ...Array.from({ length: 80 }, (_, i) => ({
+        id: `z-${i}`,
+        title: `Zero ${i}`,
+        updatedAt: '2026-12-31T10:00:00Z',
+        turnCount: 0,
+        totalMin: 0,
+      })),
+      ...Array.from({ length: 40 }, (_, i) => ({
+        id: `r-${i}`,
+        title: `Real ${i}`,
+        updatedAt: '2026-12-30T06:00:00Z',
+        turnCount: 2,
+        totalMin: 20,
+      })),
+    ],
   };
 
   const trimmed = trimConversationForModel(bigConv);
@@ -186,7 +196,39 @@ test('trimConversationForModel caps turns at 50 and availableConversations at 10
   assert.equal(trimmed.turns.length, 50);
   assert.equal(trimmed.turns[0].metrics.turnIndex, 74);
   assert.equal(trimmed.availableConversations.length, 100);
+  assert.equal(trimmed.availableConversations.filter((c) => c.turnCount > 0).length, 40);
   assert.equal(trimConversationForModel(null), null);
+});
+
+test('getConversation without id prefers latest non-zero-turn conversation and populates totalMin', (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ae-srv-nz-data-'));
+  const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ae-srv-nz-brain-'));
+  t.after(() => {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(brainDir, { recursive: true, force: true });
+  });
+
+  makeBrainWithConv(brainDir, 'conv-real', '2026-12-30T06:00:00Z', '真实对话', 20);
+  const zeroDir = path.join(brainDir, 'conv-zero', '.system_generated', 'logs');
+  fs.mkdirSync(zeroDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(zeroDir, 'transcript.jsonl'),
+    JSON.stringify({
+      step_index: 0,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-31T12:00:00Z',
+      content: 'internal worker',
+    }) + '\n',
+    'utf8',
+  );
+
+  const svc = createEffortService(dataDir, { brainDir });
+  const latest = svc.getConversation();
+  assert.ok(latest);
+  assert.equal(latest.id, 'conv-real');
+  const realItem = latest.availableConversations.find((c) => c.id === 'conv-real');
+  assert.ok(realItem && realItem.totalMin > 0);
 });
 
 test('loadAppHtml honors AGENT_EFFORT_APP_HTML override', () => {
