@@ -1,0 +1,11 @@
+{
+  "agent-effort-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node server/on-stop.cjs",
+        "timeout": 15
+      }
+    ]
+  }
+}

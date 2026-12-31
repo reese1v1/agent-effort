@@ -1,0 +1,12 @@
+{
+  "name": "agent-effort",
+  "displayName": "Agent Effort",
+  "version": "0.1.0",
+  "description": "Zero-token workload tracker that converts Antigravity conversation activity into human-equivalent hours with tunable skill-level presets.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Agent Effort dashboard",
+    "How much human work did the latest turn save me?",
+    "Show my total estimated hours across all conversations"
+  ]
+}

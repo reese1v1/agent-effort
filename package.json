@@ -1,0 +1,22 @@
+{
+  "name": "agent-effort",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-token Antigravity plugin that quantifies AI conversation workload as human-equivalent hours with playful skill-level presets.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "install:local": "node scripts/install-local.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.20.0",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "zod": "^3.24.0"
+  }
+}
