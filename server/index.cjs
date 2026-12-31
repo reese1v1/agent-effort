@@ -22449,7 +22449,7 @@ function loadStore(dataDir) {
 function saveStore(dataDir, store) {
   atomicWriteFileSync(import_node_path2.default.join(dataDir, STATS_FILE), JSON.stringify(store));
 }
-function scanAllBrains(dataDir, brainDir = defaultBrainDir()) {
+function scanAllBrains(dataDir, brainDir = defaultBrainDir(), options) {
   if (!import_node_fs2.default.existsSync(brainDir)) {
     return { scanned: 0, updated: 0, totalConversations: Object.keys(loadStore(dataDir).conversations).length };
   }
@@ -22466,12 +22466,12 @@ function scanAllBrains(dataDir, brainDir = defaultBrainDir()) {
     try {
       const stat = import_node_fs2.default.statSync(transcriptPath);
       const prev = store.conversations[convId];
-      if (prev && prev.fileSize === stat.size && prev.mtimeMs === stat.mtimeMs) {
+      if (!options?.force && prev && prev.fileSize === stat.size && prev.mtimeMs === stat.mtimeMs) {
         continue;
       }
       store.conversations[convId] = parseTranscriptIncremental(transcriptPath, {
         conversationId: convId,
-        previous: prev,
+        previous: options?.force ? void 0 : prev,
         includePromptPreview: settings.includePromptPreview
       });
       updated += 1;
@@ -22564,7 +22564,7 @@ function createEffortService(dataDir, options) {
     const prev = loadSettings(dataDir);
     const saved = saveSettings(dataDir, patch);
     if (prev.includePromptPreview !== saved.includePromptPreview) {
-      scanAllBrains(dataDir, brainDir);
+      scanAllBrains(dataDir, brainDir, { force: true });
     }
     return {
       settings: saved,

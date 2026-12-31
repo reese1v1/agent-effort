@@ -170,7 +170,7 @@ export function createEffortService(
     const prev = loadSettings(dataDir);
     const saved = saveSettings(dataDir, patch);
     if (prev.includePromptPreview !== saved.includePromptPreview) {
-      scanAllBrains(dataDir, brainDir);
+      scanAllBrains(dataDir, brainDir, { force: true });
     }
     return {
       settings: saved,

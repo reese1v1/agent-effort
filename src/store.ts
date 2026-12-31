@@ -137,6 +137,7 @@ export function updateConversationFromTranscript(
 export function scanAllBrains(
   dataDir: string,
   brainDir: string = defaultBrainDir(),
+  options?: { force?: boolean },
 ): { scanned: number; updated: number; totalConversations: number } {
   if (!fs.existsSync(brainDir)) {
     return { scanned: 0, updated: 0, totalConversations: Object.keys(loadStore(dataDir).conversations).length };
@@ -157,12 +158,12 @@ export function scanAllBrains(
     try {
       const stat = fs.statSync(transcriptPath);
       const prev = store.conversations[convId];
-      if (prev && prev.fileSize === stat.size && prev.mtimeMs === stat.mtimeMs) {
+      if (!options?.force && prev && prev.fileSize === stat.size && prev.mtimeMs === stat.mtimeMs) {
         continue;
       }
       store.conversations[convId] = parseTranscriptIncremental(transcriptPath, {
         conversationId: convId,
-        previous: prev,
+        previous: options?.force ? undefined : prev,
         includePromptPreview: settings.includePromptPreview,
       });
       updated += 1;

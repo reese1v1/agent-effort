@@ -73,6 +73,10 @@ test('createEffortService auto-backfills, switches presets instantaneously, defa
   const text = JSON.stringify(exported);
   assert.ok(!text.includes('PRIVATE_THINKING_SHOULD_NOT_EXPORT'));
   assert.ok(!text.includes('export const x0 = 0;'));
+
+  // Toggling includePromptPreview off forces re-parse and strips stored previews immediately
+  const stripped = svc.saveSettings({ includePromptPreview: false });
+  assert.equal(stripped.conversation?.turns[0].metrics.promptPreview, '');
 });
 
 test('loadAppHtml honors AGENT_EFFORT_APP_HTML override', () => {
