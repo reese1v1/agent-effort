@@ -1,7 +1,8 @@
 {
   "name": "agent-effort",
   "version": "0.1.0",
-  "private": true,
+  "private": false,
+  "license": "MIT",
   "type": "module",
   "description": "Zero-token Antigravity plugin that quantifies AI conversation workload as human-equivalent hours with playful skill-level presets.",
   "scripts": {
